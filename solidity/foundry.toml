@@ -1,0 +1,12 @@
+[profile.default]
+src = "src"
+out = "out"
+libs = ["lib"]
+solc = "0.8.26"
+evm_version = "cancun"
+
+# Increase gas limit for LargeN test
+gas_limit = 100_000_000
+
+# Verbose output
+verbosity = 3

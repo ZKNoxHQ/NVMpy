@@ -1,0 +1,12 @@
+# Compiler output
+out/
+cache/
+
+# Dependencies
+lib/
+
+# OS
+.DS_Store
+
+# Forge broadcast
+broadcast/

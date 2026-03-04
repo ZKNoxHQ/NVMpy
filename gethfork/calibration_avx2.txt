@@ -1,0 +1,84 @@
+======================================================================
+  Anchor: ecrecover (measured)
+======================================================================
+  ecrecover: 3000 gas / 54349 ns
+  ratio:     0.055199 gas/ns
+
+======================================================================
+  Linear fits (AVX2), margin=120%
+======================================================================
+
+  ADD (nomod): 33 pts, N=4..4096
+    ns = 333.6 + 0.321*N  (R^2=0.9133)
+    base_gas=22, per_elem_gas=0.0213
+    @N=1024: 662 ns -> 44 gas
+
+  DOT (nomod): 33 pts, N=4..4096
+    ns = -15.7 + 1.086*N  (R^2=0.9737)
+    base_gas=1, per_elem_gas=0.0719
+    @N=1024: 1096 ns -> 73 gas
+
+  MUL (mod): 33 pts, N=4..4096
+    ns = 319.8 + 1.314*N  (R^2=0.9988)
+    base_gas=21, per_elem_gas=0.0870
+    @N=1024: 1665 ns -> 110 gas
+
+  SUB (mod): 33 pts, N=4..4096
+    ns = 299.1 + 2.376*N  (R^2=0.9983)
+    base_gas=20, per_elem_gas=0.1574
+    @N=1024: 2732 ns -> 181 gas
+
+======================================================================
+  Worst-case = SLOWEST op at N=1024
+======================================================================
+  SUB_mod                   2732 ns    181 gas  <-- WORST CASE
+  MUL_mod                   1665 ns    110 gas
+  DOT_nomod                 1096 ns     73 gas
+  ADD_nomod                  662 ns     44 gas
+
+======================================================================
+  Go code
+======================================================================
+
+// RequiredGas for VECOP precompile.
+// Anchored on ecrecover: 3000 gas / 54349 ns = 0.055199 gas/ns
+// Worst-case op: SUB_mod (margin 120%)
+func (v *vecOpPrecompile) RequiredGas(input []byte) uint64 {
+    const (
+        headerLen  = 160
+        baseGas    = 22
+        perElemGas = 1  // 0.1574, rounded up
+    )
+    if len(input) <= headerLen {
+        return baseGas
+    }
+    totalLanes := uint64(len(input) - headerLen) / 4
+    N := totalLanes / 2
+    return baseGas + N * perElemGas
+}
+
+  // Per-op breakdown:
+  //   SUB_mod               base=  20  perElem=1
+  //   MUL_mod               base=  21  perElem=1
+  //   DOT_nomod             base=   1  perElem=1
+  //   ADD_nomod             base=  22  perElem=1
+
+======================================================================
+  Gas table (SUB_mod)
+======================================================================
+       N      gas         ns   vs ecrecover
+       4       26        309         0.006x
+       8       30        318         0.006x
+      16       38        337         0.006x
+      32       54        375         0.007x
+      64       86        451         0.008x
+     128      150        603         0.011x
+     256      278        907         0.017x
+     512      534       1516         0.028x
+    1024     1046       2732         0.050x
+
+  Cross-check N=1024:
+    VECOP:      1046 gas / 2732 ns
+    ecrecover:  3000 gas / 54349 ns
+    time ratio: 0.050x, gas ratio: 0.349x
+    OK
