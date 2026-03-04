@@ -1,15 +1,16 @@
 # VECOP Precompile — Forge Test Suite
 
-Solidity tests for the VECOP precompile (`0x20`) running against a patched geth fork.
+Solidity tests for the VECOP precompile (`0x20`) deployed and tested on a patched geth fork.
 
-Forge simulates against the local geth node via `--fork-url`, so the precompile
-is available without on-chain deployment.
+**Why not `forge test --fork-url`?**  Forge uses its own EVM (revm) which doesn't
+know about custom precompiles. We deploy the test contract on the actual geth node
+and call test functions via `cast call`, so geth's EVM (with the precompile) executes them.
 
 ## Prerequisites
 
-- [Foundry](https://book.getfoundry.sh/getting-started/installation) (`forge`)
+- [Foundry](https://book.getfoundry.sh/getting-started/installation) (`forge`, `cast`)
 - Go 1.22+ (to build geth)
-- Patched geth with VECOP precompile (from `vecop_fork/`)
+- Patched geth with VECOP precompile — run `./run_all.sh ~/go-ethereum` from `gethfork/` first
 
 ## Quick start
 
@@ -17,20 +18,26 @@ is available without on-chain deployment.
 ./run_forge_tests.sh ~/go-ethereum
 ```
 
-Builds geth, starts `--dev` node, installs forge-std, compiles, runs tests, stops geth.
+Builds geth, starts `--dev` node, compiles, deploys `VecOpTest`, runs all tests via
+`cast call`, measures gas, stops geth.
 
 ## Manual
 
 ```bash
 # Terminal 1: start patched geth
-cd ~/go-ethereum
-go build ./cmd/geth
-./build/bin/geth --dev --http --http.api eth,net,web3
+cd ~/go-ethereum && go build ./cmd/geth
+./build/bin/geth --dev --http --http.api eth,net,web3,personal
 
-# Terminal 2: forge tests
+# Terminal 2: deploy & test
 cd vecop-forge/
-forge install foundry-rs/forge-std --no-commit
-forge test --fork-url http://127.0.0.1:8545 -vvv
+forge build
+CONTRACT=$(forge create src/VecOpTest.sol:VecOpTest \
+    --rpc-url http://127.0.0.1:8545 \
+    --from $(cast rpc eth_accounts --rpc-url http://127.0.0.1:8545 | jq -r '.[0]') \
+    --unlocked | grep -oP 'Deployed to: \K0x\w+')
+
+cast call $CONTRACT "runAll()(string)" --rpc-url http://127.0.0.1:8545
+# => "ALL PASSED"
 ```
 
 ## Test vectors
@@ -43,7 +50,6 @@ forge test --fork-url http://127.0.0.1:8545 -vvv
 | Dot | DOT | 4 | 0 | 1×5+2×6+3×7+4×8=70 |
 | SubNoMod | SUB | 1 | 0 | 10-20=0xFFFFFFF6 |
 | LargeN | MUL | 256 | 998244353 | spot-check 4 indices |
-| GasMeasurement | all | 512 | mixed | logs gas consumed vs formula |
 
 All vectors match `contracts_vecop_test.go`.
 
@@ -52,10 +58,8 @@ All vectors match `contracts_vecop_test.go`.
 ```
 vecop-forge/
 ├── foundry.toml
-├── run_forge_tests.sh
+├── run_forge_tests.sh      # build geth + deploy + cast call
 ├── README.md
-├── src/
-│   └── VecOpTest.sol        # 6 tests + runAll()
-└── test/
-    └── VecOpForge.t.sol     # Forge wrapper + gas measurement
+└── src/
+    └── VecOpTest.sol        # 6 tests + runAll()
 ```
