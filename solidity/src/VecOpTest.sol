@@ -1,17 +1,37 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
-/// @title VecOpTest — on-chain test harness for the VECOP precompile (0x20)
-/// @notice Reproduces every test vector from contracts_vecop_test.go
+/// @title VecOpTest — test + benchmark harness for VECOP precompile (0x20)
 contract VecOpTest {
 
     address constant VECOP = address(0x20);
+    uint256 constant BENCH_ITERS = 100;
 
     // ---------------------------------------------------------------
-    //  ABI builder
+    //  Op codes (matching Go kernel)
+    // ---------------------------------------------------------------
+    uint8 constant OP_ADD = 0;
+    uint8 constant OP_SUB = 1;
+    uint8 constant OP_MUL = 2;
+    uint8 constant OP_DOT = 3;
+
+    function _opFlag(uint8 op) internal pure returns (bytes32) {
+        if (op == OP_ADD) return bytes32(uint256(0x2B));  // '+'
+        if (op == OP_SUB) return bytes32(uint256(0x2D));  // '-'
+        if (op == OP_MUL) return bytes32(uint256(0x2A));  // '*'
+        // DOT
+        bytes11 dp = "dot-product";
+        return bytes32(uint256(uint88(dp)));
+    }
+
+    // ---------------------------------------------------------------
+    //  Helpers
     // ---------------------------------------------------------------
 
-    /// @dev Pack header (5 x 32 bytes) + lanes (4 bytes each, big-endian)
+    function _log2(uint256 n) internal pure returns (uint256 r) {
+        while (n > 1) { n >>= 1; r++; }
+    }
+
     function _buildInput(
         bytes32 opFlag,
         uint256 modulus,
@@ -21,16 +41,14 @@ contract VecOpTest {
         uint32[] memory lanes
     ) public pure returns (bytes memory) {
         bytes memory buf = new bytes(160 + lanes.length * 4);
-
         assembly {
-            let ptr := add(buf, 32)          // skip length prefix
-            mstore(ptr,         opFlag)      // slot 0: op
-            mstore(add(ptr, 32), modulus)    // slot 1: modulus
-            mstore(add(ptr, 64), inBit)      // slot 2: inIndexBit
-            mstore(add(ptr, 96), outBit)     // slot 3: outIndexBit
-            mstore(add(ptr,128), outSide)    // slot 4: outSide
+            let ptr := add(buf, 32)
+            mstore(ptr,         opFlag)
+            mstore(add(ptr, 32), modulus)
+            mstore(add(ptr, 64), inBit)
+            mstore(add(ptr, 96), outBit)
+            mstore(add(ptr,128), outSide)
         }
-
         for (uint256 i = 0; i < lanes.length; i++) {
             uint32 v = lanes[i];
             uint256 off = 160 + i * 4;
@@ -42,7 +60,6 @@ contract VecOpTest {
         return buf;
     }
 
-    /// @dev Decode returned bytes into uint32 array (big-endian)
     function _decodeOutput(bytes memory data) internal pure returns (uint32[] memory) {
         uint256 n = data.length / 4;
         uint32[] memory out = new uint32[](n);
@@ -56,35 +73,11 @@ contract VecOpTest {
         return out;
     }
 
-    /// @dev Call the precompile, revert on failure
     function _call(bytes memory input) internal view returns (uint32[] memory) {
         (bool ok, bytes memory ret) = VECOP.staticcall(input);
         require(ok, "VECOP staticcall failed");
         return _decodeOutput(ret);
     }
-
-    // ---------------------------------------------------------------
-    //  Op flags (right-aligned in bytes32, matching Go layout)
-    // ---------------------------------------------------------------
-
-    function _opAdd() internal pure returns (bytes32) {
-        return bytes32(uint256(uint8(0x2B)));   // '+'
-    }
-    function _opSub() internal pure returns (bytes32) {
-        return bytes32(uint256(uint8(0x2D)));   // '-'
-    }
-    function _opMul() internal pure returns (bytes32) {
-        return bytes32(uint256(uint8(0x2A)));   // '*'
-    }
-    function _opDot() internal pure returns (bytes32) {
-        // "dot-product" right-aligned in bytes32 (21 zero bytes + 11 ASCII)
-        bytes11 dp = "dot-product";
-        return bytes32(uint256(uint88(dp)));
-    }
-
-    // ---------------------------------------------------------------
-    //  Assert helper (pure, just reverts on mismatch)
-    // ---------------------------------------------------------------
 
     function _assertEq(string memory name, uint32 got, uint32 want) internal pure {
         if (got != want) {
@@ -94,19 +87,25 @@ contract VecOpTest {
         }
     }
 
+    function _buildLanes(uint256 N) internal pure returns (uint32[] memory) {
+        uint32[] memory lanes = new uint32[](2 * N);
+        for (uint256 i = 0; i < N; i++) {
+            lanes[i]     = uint32((i * 1000 + 7) % 998244353);
+            lanes[N + i] = uint32((i * 777  + 3) % 998244353);
+        }
+        return lanes;
+    }
+
     // ---------------------------------------------------------------
-    //  Test 1: BasicAdd — N=4, no modulus
-    //  A=[1,2,3,4] B=[10,20,30,40] -> C=[11,22,33,44]
+    //  Specific test vectors (from contracts_vecop_test.go)
     // ---------------------------------------------------------------
 
     function testBasicAdd() external view returns (bool) {
         uint32[] memory lanes = new uint32[](8);
         lanes[0] = 1;  lanes[1] = 2;  lanes[2] = 3;  lanes[3] = 4;
         lanes[4] = 10; lanes[5] = 20; lanes[6] = 30; lanes[7] = 40;
-
-        bytes memory input = _buildInput(_opAdd(), 0, 2, 2, 0, lanes);
+        bytes memory input = _buildInput(_opFlag(OP_ADD), 0, 2, 2, 0, lanes);
         uint32[] memory r = _call(input);
-
         uint32[8] memory expected = [uint32(11), 22, 33, 44, 10, 20, 30, 40];
         for (uint256 i = 0; i < 8; i++) {
             _assertEq("BasicAdd", r[i], expected[i]);
@@ -114,108 +113,46 @@ contract VecOpTest {
         return true;
     }
 
-    // ---------------------------------------------------------------
-    //  Test 2: MulMod — N=2, mod=998244353
-    //  500000000*3 mod 998244353 = 501755647
-    //  700000000*4 mod 998244353 = 803511294
-    // ---------------------------------------------------------------
-
     function testMulMod() external view returns (bool) {
         uint32[] memory lanes = new uint32[](4);
         lanes[0] = 500000000; lanes[1] = 700000000;
         lanes[2] = 3;         lanes[3] = 4;
-
-        bytes memory input = _buildInput(_opMul(), 998244353, 1, 1, 0, lanes);
+        bytes memory input = _buildInput(_opFlag(OP_MUL), 998244353, 1, 1, 0, lanes);
         uint32[] memory r = _call(input);
-
         _assertEq("MulMod[0]", r[0], 501755647);
         _assertEq("MulMod[1]", r[1], 803511294);
         return true;
     }
 
-    // ---------------------------------------------------------------
-    //  Test 3: SubMod — N=2, mod=100
-    //  10-20 mod 100 = 90,  50-30 mod 100 = 20
-    // ---------------------------------------------------------------
-
     function testSubMod() external view returns (bool) {
         uint32[] memory lanes = new uint32[](4);
         lanes[0] = 10; lanes[1] = 50;
         lanes[2] = 20; lanes[3] = 30;
-
-        bytes memory input = _buildInput(_opSub(), 100, 1, 1, 0, lanes);
+        bytes memory input = _buildInput(_opFlag(OP_SUB), 100, 1, 1, 0, lanes);
         uint32[] memory r = _call(input);
-
         _assertEq("SubMod[0]", r[0], 90);
         _assertEq("SubMod[1]", r[1], 20);
         return true;
     }
 
-    // ---------------------------------------------------------------
-    //  Test 4: Dot product — N=4, no modulus
-    //  dot = 1*5+2*6+3*7+4*8 = 70
-    // ---------------------------------------------------------------
-
     function testDot() external view returns (bool) {
         uint32[] memory lanes = new uint32[](8);
         lanes[0] = 1; lanes[1] = 2; lanes[2] = 3; lanes[3] = 4;
         lanes[4] = 5; lanes[5] = 6; lanes[6] = 7; lanes[7] = 8;
-
-        bytes memory input = _buildInput(_opDot(), 0, 2, 2, 0, lanes);
+        bytes memory input = _buildInput(_opFlag(OP_DOT), 0, 2, 2, 0, lanes);
         uint32[] memory r = _call(input);
-
         _assertEq("Dot", r[0], 70);
         return true;
     }
 
-    // ---------------------------------------------------------------
-    //  Test 5: SubNoMod — N=1, wrapping uint32
-    //  10 - 20 = 0xFFFFFFF6
-    // ---------------------------------------------------------------
-
     function testSubNoMod() external view returns (bool) {
         uint32[] memory lanes = new uint32[](2);
         lanes[0] = 10; lanes[1] = 20;
-
-        bytes memory input = _buildInput(_opSub(), 0, 0, 0, 0, lanes);
+        bytes memory input = _buildInput(_opFlag(OP_SUB), 0, 0, 0, 0, lanes);
         uint32[] memory r = _call(input);
-
         _assertEq("SubNoMod", r[0], uint32(0xFFFFFFF6));
         return true;
     }
-
-    // ---------------------------------------------------------------
-    //  Test 6: LargeN — N=256, MulMod, mod=998244353
-    //  A[i] = i*1000, B[i] = i*777+1
-    // ---------------------------------------------------------------
-
-    function testLargeN() external view returns (bool) {
-        uint256 N = 256;
-        uint256 mod = 998244353;
-        uint32[] memory lanes = new uint32[](2 * N);
-
-        for (uint256 i = 0; i < N; i++) {
-            lanes[i]     = uint32(i * 1000);
-            lanes[N + i] = uint32(i * 777 + 1);
-        }
-
-        bytes memory input = _buildInput(_opMul(), mod, 8, 8, 0, lanes);
-        uint32[] memory r = _call(input);
-
-        uint256[4] memory checks = [uint256(0), 1, 127, 255];
-        for (uint256 c = 0; c < 4; c++) {
-            uint256 j = checks[c];
-            uint32 want = uint32(
-                (uint64(lanes[j]) * uint64(lanes[N + j])) % uint64(mod)
-            );
-            _assertEq("LargeN", r[j], want);
-        }
-        return true;
-    }
-
-    // ---------------------------------------------------------------
-    //  Run all tests
-    // ---------------------------------------------------------------
 
     function runAll() external view returns (string memory) {
         this.testBasicAdd();
@@ -223,8 +160,87 @@ contract VecOpTest {
         this.testSubMod();
         this.testDot();
         this.testSubNoMod();
-        this.testLargeN();
         return "ALL PASSED";
+    }
+
+    // ---------------------------------------------------------------
+    //  Generic validation: any op, any N
+    //  Computes expected values in Solidity, compares with precompile
+    // ---------------------------------------------------------------
+
+    function validate(uint8 op, uint256 mod, uint256 N) external view returns (bool) {
+        uint32[] memory lanes = _buildLanes(N);
+        uint256 inBit = _log2(N);
+        bytes memory input = _buildInput(_opFlag(op), mod, inBit, inBit, 0, lanes);
+        uint32[] memory r = _call(input);
+
+        // Spot-check 4 indices
+        uint256[4] memory checks = [uint256(0), N / 4, N / 2, N - 1];
+
+        for (uint256 c = 0; c < 4; c++) {
+            uint256 j = checks[c];
+            uint32 a = lanes[j];
+            uint32 b = lanes[N + j];
+            uint32 expected;
+
+            if (op == OP_ADD) {
+                uint64 res = uint64(a) + uint64(b);
+                expected = mod > 0 ? uint32(res % uint64(mod)) : uint32(res);
+            } else if (op == OP_SUB) {
+                if (mod > 0) {
+                    uint64 res = uint64(a) + uint64(mod) - uint64(b);
+                    expected = uint32(res % uint64(mod));
+                } else {
+                    expected = a - b;
+                }
+            } else if (op == OP_MUL) {
+                uint64 res = uint64(a) * uint64(b);
+                expected = mod > 0 ? uint32(res % uint64(mod)) : uint32(res);
+            } else {
+                // DOT: accumulate
+                uint64 acc = 0;
+                for (uint256 k = 0; k < N; k++) {
+                    acc += uint64(lanes[k]) * uint64(lanes[N + k]);
+                    if (mod > 0) acc = acc % uint64(mod);
+                }
+                if (mod > 0) acc = acc % uint64(mod);
+                expected = uint32(acc);
+                // DOT only has one output
+                _assertEq("validate", r[0], expected);
+                return true;
+            }
+
+            _assertEq("validate", r[j], expected);
+        }
+        return true;
+    }
+
+    // ---------------------------------------------------------------
+    //  Gas measurement: exact per-call
+    // ---------------------------------------------------------------
+
+    /// @notice Measure exact gas of a SINGLE staticcall to VECOP
+    ///         Returns (gasBefore - gasAfter) which is the precise EVM cost
+    function benchSingle(uint8 op, uint256 mod, uint256 N) external view returns (uint256 gasUsed) {
+        uint32[] memory lanes = _buildLanes(N);
+        uint256 inBit = _log2(N);
+        bytes memory input = _buildInput(_opFlag(op), mod, inBit, inBit, 0, lanes);
+
+        assembly {
+            let ptr := add(input, 32)
+            let len := mload(input)
+            let outPtr := mload(0x40)
+            let outLen := mul(N, 4)
+            if lt(outLen, 4) { outLen := 4 }
+
+            // Pre-expand memory so first call doesn't pay expansion
+            mstore(add(outPtr, outLen), 0)
+
+            let g0 := gas()
+            let ok := staticcall(gas(), 0x20, ptr, len, outPtr, outLen)
+            gasUsed := sub(g0, gas())
+            if iszero(ok) { revert(0, 0) }
+        }
     }
 
     // ---------------------------------------------------------------
