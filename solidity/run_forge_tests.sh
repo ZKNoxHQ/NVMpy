@@ -78,6 +78,8 @@ echo "========================================"
 TMPDIR_GETH=$(mktemp -d)
 "$GETH_BIN" \
     --dev \
+    --dev.gaslimit 500000000 \
+    --rpc.gascap 0 \
     --datadir "$TMPDIR_GETH" \
     --http --http.addr 127.0.0.1 --http.port "$RPC_PORT" \
     --http.api eth,net,web3,personal \
@@ -258,6 +260,93 @@ for N in "${SIZES[@]}"; do
     printf "%8d" "$(( 100 + 8 + N + 19 ))"
 done
 printf "\n"
+
+# ==== Step 8: Falcon NTT ====
+echo ""
+echo "========================================"
+echo "  Step 8: Falcon NTT (N=512, q=12289)"
+echo "========================================"
+
+FALCON_BYTECODE=$(jq -r '.bytecode.object' out/FalconNTT.sol/FalconNTT.json 2>/dev/null)
+if [ -z "$FALCON_BYTECODE" ] || [ "$FALCON_BYTECODE" = "null" ]; then
+    warn "FalconNTT not compiled — skipping"
+else
+    info "Deploying FalconNTT (constructor computes twiddles)..."
+    for attempt in $(seq 1 5); do
+        FALCON_DEPLOY=$(cast send \
+            --rpc-url "$RPC_URL" \
+            --from "$DEV_ACCOUNT" \
+            --unlocked \
+            --create "$FALCON_BYTECODE" \
+            --json 2>&1) && break
+        sleep 2
+    done
+
+    FALCON_CONTRACT=$(echo "$FALCON_DEPLOY" | jq -r '.contractAddress // empty' 2>/dev/null || true)
+    if [ -z "$FALCON_CONTRACT" ]; then
+        warn "FalconNTT deploy failed: $FALCON_DEPLOY"
+    else
+        ok "FalconNTT at $FALCON_CONTRACT"
+
+        # Run individual tests — show error on failure
+        for falcon_test in "testRoundtrip:iNTT(NTT(a))==a" \
+                           "testLinearity:NTT(a+b)==NTT(a)+NTT(b)" \
+                           "testRange:outputs in [0,q)" \
+                           "testZero:NTT(0)==0" \
+                           "testPolyMulIdentity:a*[1,0..]==a" \
+                           "testConvolution:(1+2x+3x²)(4+5x)"; do
+            IFS=':' read -r fn desc <<< "$falcon_test"
+            RESULT=$(cast call "$FALCON_CONTRACT" "${fn}()(bool)" \
+                --rpc-url "$RPC_URL" 2>&1) && RC=0 || RC=1
+            if [ "$RC" -eq 0 ]; then
+                ok "$fn — $desc"
+                PASSED=$((PASSED + 1))
+            else
+                echo -e "${RED}[FAIL]${NC}  $fn — $desc"
+                echo "        $(echo "$RESULT" | head -3)"
+                FAILED=$((FAILED + 1))
+            fi
+        done
+
+        # Run all at once
+        RESULT=$(cast call "$FALCON_CONTRACT" "runAllTests()(string)" \
+            --rpc-url "$RPC_URL" 2>&1) && RC=0 || RC=1
+        if [ "$RC" -eq 0 ]; then
+            ok "runAllTests"
+            PASSED=$((PASSED + 1))
+        else
+            echo -e "${RED}[FAIL]${NC}  runAllTests"
+            FAILED=$((FAILED + 1))
+        fi
+
+        # Gas measurement via gasleft()
+        echo ""
+        GAS_FWD=$(cast call "$FALCON_CONTRACT" "gasNttForward()(uint256)" \
+            --rpc-url "$RPC_URL" 2>/dev/null || echo "?")
+        info "Gas NTT forward (excl. zetas load): $GAS_FWD"
+
+        GAS_INV=$(cast call "$FALCON_CONTRACT" "gasNttInverse()(uint256)" \
+            --rpc-url "$RPC_URL" 2>/dev/null || echo "?")
+        info "Gas NTT inverse (excl. zetas load): $GAS_INV"
+
+        # Dump zetas
+        echo ""
+        info "Dumping twiddles to falcon_zetas.txt..."
+        ZETAS_RAW=$(cast call "$FALCON_CONTRACT" "getZetas()(uint32[512])" \
+            --rpc-url "$RPC_URL" 2>/dev/null || echo "")
+        if [ -n "$ZETAS_RAW" ]; then
+            echo "$ZETAS_RAW" > "$SCRIPT_DIR/falcon_zetas.txt"
+            ok "Twiddles saved to falcon_zetas.txt"
+
+            NINV=$(cast call "$FALCON_CONTRACT" "getNInv()(uint32)" \
+                --rpc-url "$RPC_URL" 2>/dev/null || echo "?")
+            echo "nInv = $NINV" >> "$SCRIPT_DIR/falcon_zetas.txt"
+            info "nInv = $NINV"
+        else
+            warn "Could not dump zetas"
+        fi
+    fi
+fi
 
 # ==== Summary ====
 echo ""
