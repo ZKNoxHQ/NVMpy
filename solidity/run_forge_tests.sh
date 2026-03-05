@@ -323,28 +323,11 @@ else
         echo ""
         GAS_FWD=$(cast call "$FALCON_CONTRACT" "gasNttForward()(uint256)" \
             --rpc-url "$RPC_URL" 2>/dev/null || echo "?")
-        info "Gas NTT forward (excl. zetas load): $GAS_FWD"
+        info "Gas NTT forward: $GAS_FWD"
 
         GAS_INV=$(cast call "$FALCON_CONTRACT" "gasNttInverse()(uint256)" \
             --rpc-url "$RPC_URL" 2>/dev/null || echo "?")
-        info "Gas NTT inverse (excl. zetas load): $GAS_INV"
-
-        # Dump zetas
-        echo ""
-        info "Dumping twiddles to falcon_zetas.txt..."
-        ZETAS_RAW=$(cast call "$FALCON_CONTRACT" "getZetas()(uint32[512])" \
-            --rpc-url "$RPC_URL" 2>/dev/null || echo "")
-        if [ -n "$ZETAS_RAW" ]; then
-            echo "$ZETAS_RAW" > "$SCRIPT_DIR/falcon_zetas.txt"
-            ok "Twiddles saved to falcon_zetas.txt"
-
-            NINV=$(cast call "$FALCON_CONTRACT" "getNInv()(uint32)" \
-                --rpc-url "$RPC_URL" 2>/dev/null || echo "?")
-            echo "nInv = $NINV" >> "$SCRIPT_DIR/falcon_zetas.txt"
-            info "nInv = $NINV"
-        else
-            warn "Could not dump zetas"
-        fi
+        info "Gas NTT inverse: $GAS_INV"
     fi
 fi
 
