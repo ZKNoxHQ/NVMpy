@@ -331,6 +331,70 @@ else
     fi
 fi
 
+# ==== Step 9: Falcon NTT Yul vs VECOP comparison ====
+echo ""
+echo "========================================"
+echo "  Step 9: Yul NTT vs VECOP NTT"
+echo "========================================"
+
+YUL_BYTECODE=$(jq -r '.bytecode.object' out/FalconNTT_Yul.sol/FalconNTT_Yul.json 2>/dev/null)
+if [ -z "$YUL_BYTECODE" ] || [ "$YUL_BYTECODE" = "null" ]; then
+    warn "FalconNTT_Yul not compiled — skipping"
+else
+    info "Deploying FalconNTT_Yul..."
+    for attempt in $(seq 1 5); do
+        YUL_DEPLOY=$(cast send \
+            --rpc-url "$RPC_URL" \
+            --from "$DEV_ACCOUNT" \
+            --unlocked \
+            --create "$YUL_BYTECODE" \
+            --json 2>&1) && break
+        sleep 2
+    done
+
+    YUL_CONTRACT=$(echo "$YUL_DEPLOY" | jq -r '.contractAddress // empty' 2>/dev/null || true)
+    if [ -z "$YUL_CONTRACT" ]; then
+        warn "FalconNTT_Yul deploy failed: $YUL_DEPLOY"
+    else
+        ok "FalconNTT_Yul at $YUL_CONTRACT"
+
+        # Tests
+        for yul_test in "testRoundtripYul:Yul roundtrip" \
+                        "testConvolution:convolution"; do
+            IFS=':' read -r fn desc <<< "$yul_test"
+            RESULT=$(cast call "$YUL_CONTRACT" "${fn}()(bool)" \
+                --rpc-url "$RPC_URL" 2>&1) && RC=0 || RC=1
+            if [ "$RC" -eq 0 ]; then
+                ok "$fn — $desc"
+                PASSED=$((PASSED + 1))
+            else
+                echo -e "${RED}[FAIL]${NC}  $fn — $desc"
+                echo "        $(echo "$RESULT" | head -3)"
+                FAILED=$((FAILED + 1))
+            fi
+        done
+
+        # Gas comparison
+        echo ""
+        info "Gas comparison (gasleft before/after):"
+        echo ""
+
+        GAS_YUL_FWD=$(cast call "$YUL_CONTRACT" "gasNttFwdYul()(uint256)" \
+            --rpc-url "$RPC_URL" 2>/dev/null || echo "?")
+        GAS_VEC_FWD=$(cast call "$YUL_CONTRACT" "gasNttFwdVecop()(uint256)" \
+            --rpc-url "$RPC_URL" 2>/dev/null || echo "?")
+        GAS_YUL_INV=$(cast call "$YUL_CONTRACT" "gasNttInvYul()(uint256)" \
+            --rpc-url "$RPC_URL" 2>/dev/null || echo "?")
+        GAS_VEC_INV=$(cast call "$YUL_CONTRACT" "gasNttInvVecop()(uint256)" \
+            --rpc-url "$RPC_URL" 2>/dev/null || echo "?")
+
+        printf "\n  %-20s %12s %14s %14s\n" "" "Pure Yul" "Yul+VECOP" "Solidity+VECOP"
+        printf "  %-20s %12s %14s %14s\n" "--------------------" "------------" "--------------" "--------------"
+        printf "  %-20s %12s %14s %14s\n" "NTT forward" "$GAS_YUL_FWD" "$GAS_VEC_FWD" "${GAS_FWD:-n/a}"
+        printf "  %-20s %12s %14s %14s\n" "NTT inverse" "$GAS_YUL_INV" "$GAS_VEC_INV" "${GAS_INV:-n/a}"
+    fi
+fi
+
 # ==== Summary ====
 echo ""
 echo "========================================"
