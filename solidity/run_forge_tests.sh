@@ -360,6 +360,7 @@ else
 
         # Tests
         for yul_test in "testRoundtripYul:Yul roundtrip" \
+                        "testRoundtripVecop:VECOP roundtrip" \
                         "testConvolution:convolution"; do
             IFS=':' read -r fn desc <<< "$yul_test"
             RESULT=$(cast call "$YUL_CONTRACT" "${fn}()(bool)" \
@@ -395,7 +396,111 @@ else
     fi
 fi
 
-# ==== Summary ====
+# ==== Step 10: Raw VECOP chain (27 calls, no NTT logic) ====
+echo ""
+echo "========================================"
+echo "  Step 10: Raw VECOP chain (27 calls)"
+echo "========================================"
+
+DUMB_BYTECODE=$(jq -r '.bytecode.object' out/VecopDumb.sol/VecopDumb.json 2>/dev/null)
+if [ -z "$DUMB_BYTECODE" ] || [ "$DUMB_BYTECODE" = "null" ]; then
+    warn "VecopDumb not compiled — skipping"
+else
+    info "Deploying VecopDumb..."
+    for attempt in $(seq 1 5); do
+        DUMB_DEPLOY=$(cast send \
+            --rpc-url "$RPC_URL" \
+            --from "$DEV_ACCOUNT" \
+            --unlocked \
+            --create "$DUMB_BYTECODE" \
+            --json 2>&1) && break
+        sleep 2
+    done
+
+    DUMB_CONTRACT=$(echo "$DUMB_DEPLOY" | jq -r '.contractAddress // empty' 2>/dev/null || true)
+    if [ -z "$DUMB_CONTRACT" ]; then
+        warn "VecopDumb deploy failed"
+    else
+        ok "VecopDumb at $DUMB_CONTRACT"
+
+        GAS_CHAIN=$(cast call "$DUMB_CONTRACT" "gasChain27()(uint256)" \
+            --rpc-url "$RPC_URL" 2>/dev/null || echo "?")
+        GAS_NOCOPY=$(cast call "$DUMB_CONTRACT" "gasChain27Nocopy()(uint256)" \
+            --rpc-url "$RPC_URL" 2>/dev/null || echo "?")
+
+        echo ""
+        info "27 chained VECOP ADD (N=256, q=12289):"
+        printf "  %-30s %12s gas  (%s per call)\n" "With copy (out→in)" "$GAS_CHAIN" "$(echo "$GAS_CHAIN" | sed 's/\[.*//;s/ //' | awk '{printf "%d", $1/27}')"
+        printf "  %-30s %12s gas  (%s per call)\n" "No copy (write to vecData)" "$GAS_NOCOPY" "$(echo "$GAS_NOCOPY" | sed 's/\[.*//;s/ //' | awk '{printf "%d", $1/27}')"
+        echo ""
+        info "This is the floor: pure VECOP overhead with zero NTT logic"
+    fi
+fi
+
+# ==== Step 11: Consistency VECOP vs YUL_VECOP ====
+echo ""
+echo "========================================"
+echo "  Step 11: VECOP vs YUL_VECOP consistency"
+echo "========================================"
+
+if [ -n "${FALCON_CONTRACT:-}" ] && [ -n "${YUL_CONTRACT:-}" ]; then
+    # Build test polynomial: [5, 42, 79, ...] mod q
+    POLY_ARGS=""
+    for i in $(seq 0 511); do
+        val=$(( (i * 37 + 5) % 12289 ))
+        POLY_ARGS="${POLY_ARGS}${POLY_ARGS:+,}${val}"
+    done
+
+    info "Calling FalconNTT.nttFwdU256..."
+    OUT_VECOP=$(cast call "$FALCON_CONTRACT" \
+        "nttFwdU256(uint256[])(uint256[])" "[${POLY_ARGS}]" \
+        --rpc-url "$RPC_URL" 2>/dev/null || echo "ERROR")
+
+    info "Calling FalconNTT_Yul.nttFwdVecop..."
+    OUT_YUL_VECOP=$(cast call "$YUL_CONTRACT" \
+        "nttFwdVecop(uint256[])(uint256[])" "[${POLY_ARGS}]" \
+        --rpc-url "$RPC_URL" 2>/dev/null || echo "ERROR")
+
+    if [ "$OUT_VECOP" = "ERROR" ]; then
+        echo -e "${RED}[FAIL]${NC}  FalconNTT.nttFwdU256 call failed"
+        FAILED=$((FAILED + 1))
+    elif [ "$OUT_YUL_VECOP" = "ERROR" ]; then
+        echo -e "${RED}[FAIL]${NC}  FalconNTT_Yul.nttFwdVecop call failed"
+        FAILED=$((FAILED + 1))
+    elif [ "$OUT_VECOP" = "$OUT_YUL_VECOP" ]; then
+        ok "NTT forward: VECOP == YUL_VECOP"
+        PASSED=$((PASSED + 1))
+    else
+        echo -e "${RED}[FAIL]${NC}  NTT forward: VECOP != YUL_VECOP"
+        echo "        VECOP:     $(echo "$OUT_VECOP" | head -c 120)..."
+        echo "        YUL_VECOP: $(echo "$OUT_YUL_VECOP" | head -c 120)..."
+        FAILED=$((FAILED + 1))
+    fi
+
+    # Also test inverse
+    info "Calling FalconNTT.nttInvU256 on forward result..."
+    OUT_INV_VECOP=$(cast call "$FALCON_CONTRACT" \
+        "nttInvU256(uint256[])(uint256[])" "$OUT_VECOP" \
+        --rpc-url "$RPC_URL" 2>/dev/null || echo "ERROR")
+
+    info "Calling FalconNTT_Yul.nttInvVecop on forward result..."
+    OUT_INV_YUL=$(cast call "$YUL_CONTRACT" \
+        "nttInvVecop(uint256[])(uint256[])" "$OUT_YUL_VECOP" \
+        --rpc-url "$RPC_URL" 2>/dev/null || echo "ERROR")
+
+    if [ "$OUT_INV_VECOP" = "ERROR" ] || [ "$OUT_INV_YUL" = "ERROR" ]; then
+        echo -e "${RED}[FAIL]${NC}  Inverse call failed"
+        FAILED=$((FAILED + 1))
+    elif [ "$OUT_INV_VECOP" = "$OUT_INV_YUL" ]; then
+        ok "NTT inverse: VECOP == YUL_VECOP"
+        PASSED=$((PASSED + 1))
+    else
+        echo -e "${RED}[FAIL]${NC}  NTT inverse: VECOP != YUL_VECOP"
+        FAILED=$((FAILED + 1))
+    fi
+else
+    warn "Skipping consistency — need both FalconNTT and FalconNTT_Yul deployed"
+fi
 echo ""
 echo "========================================"
 echo "  Results: $PASSED passed, $FAILED failed"

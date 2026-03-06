@@ -290,6 +290,28 @@ contract FalconNTT {
     }
 
     // ===============================================================
+    //  uint256[] wrappers (for cross-contract comparison)
+    // ===============================================================
+
+    function nttFwdU256(uint256[] memory a) external view returns (uint256[] memory r) {
+        uint32[512] memory z = _loadZetas();
+        uint32[512] memory poly;
+        for (uint256 i = 0; i < N; i++) poly[i] = uint32(a[i]);
+        uint32[512] memory out = nttForward(poly, z);
+        r = new uint256[](N);
+        for (uint256 i = 0; i < N; i++) r[i] = uint256(out[i]);
+    }
+
+    function nttInvU256(uint256[] memory a) external view returns (uint256[] memory r) {
+        uint32[512] memory z = _loadZetas();
+        uint32[512] memory poly;
+        for (uint256 i = 0; i < N; i++) poly[i] = uint32(a[i]);
+        uint32[512] memory out = nttInverse(poly, z);
+        r = new uint256[](N);
+        for (uint256 i = 0; i < N; i++) r[i] = uint256(out[i]);
+    }
+
+    // ===============================================================
     //  GAS MEASUREMENT
     // ===============================================================
 
