@@ -19,7 +19,7 @@
 #include <string.h>
 #include <stdlib.h>
 
-typedef enum { OP_ADD = 0, OP_SUB = 1, OP_MUL = 2, OP_DOT = 3 } vecop_t;
+typedef enum { OP_ADD = 0, OP_SUB = 1, OP_MUL = 2, OP_DOT = 3, OP_PERMUTE = 4 } vecop_t;
 
 /* -----------------------------------------------------------------------
  * Barrett precomputation: mu = floor(2^64 / m)
@@ -312,7 +312,7 @@ void vecop_precompile_avx2(
     int in_identity  = (N > 0) && (((size_t)1 << inIndexBit) == N);
     int out_identity = (N > 0) && (((size_t)1 << outIndexBit) == N);
 
-    if (in_identity && out_identity && op != OP_DOT) {
+    if (in_identity && out_identity && op != OP_DOT && op != OP_PERMUTE) {
         const uint32_t* A = in;
         const uint32_t* B = in + N;
         uint32_t* C = out + (outSide ? N : 0);
@@ -372,6 +372,15 @@ void vecop_precompile_avx2(
             dot += (uint64_t)A[j] * (uint64_t)B[j];
         C[0] = has_mod ? (uint32_t)(dot % modulus) : (uint32_t)(dot & 0xFFFFFFFFu);
         for (size_t k = 1; k < N; k++) C[k] = 0;
+        goto do_scatter;
+    }
+
+    /* OP_PERMUTE: C[j] = B[A[j]] (A = indices, B = data) */
+    if (op == OP_PERMUTE) {
+        for (size_t j = 0; j < N; j++) {
+            uint32_t idx = A[j];
+            C[j] = (idx < (uint32_t)N) ? B[idx] : 0;
+        }
         goto do_scatter;
     }
 

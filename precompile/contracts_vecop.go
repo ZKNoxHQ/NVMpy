@@ -12,7 +12,7 @@ import (
 // ABI (staticcall, raw bytes, no Solidity ABI encoding):
 //
 //	Offset   Size   Field
-//	  0       32    opFlag      bytes32  "+" / "-" / "*" / "dot-product"
+//	  0       32    opFlag      bytes32  "+" / "-" / "*" / "dot-product" / "P"
 //	 32       32    modulus     uint256  (must fit uint32, 0 = no mod)
 //	 64       32    inIndexBit  uint256
 //	 96       32    outIndexBit uint256
@@ -24,13 +24,11 @@ type vecOpPrecompile struct{}
 func (v *vecOpPrecompile) Name() string { return "vecop" }
 
 // RequiredGas returns gas cost for VECOP.
-// Gas is linear in N (vector size = half the uint32 lanes in input).
-// Placeholder -- run calibrate_gas.py with your ecrecover measurement.
 func (v *vecOpPrecompile) RequiredGas(input []byte) uint64 {
 	const (
 		headerLen  = 160
-		baseGas    = 50 // TODO: calibrate
-		perElemGas = 1  // TODO: calibrate  (per element, i.e. per N)
+		baseGas    = 50
+		perElemGas = 1
 	)
 	if len(input) <= headerLen {
 		return baseGas
@@ -43,10 +41,11 @@ func (v *vecOpPrecompile) RequiredGas(input []byte) uint64 {
 // --- Op constants ---
 
 const (
-	vecOpAdd = 0
-	vecOpSub = 1
-	vecOpMul = 2
-	vecOpDot = 3
+	vecOpAdd     = 0
+	vecOpSub     = 1
+	vecOpMul     = 2
+	vecOpDot     = 3
+	vecOpPermute = 4
 )
 
 // --- Shared helpers ---
@@ -59,6 +58,8 @@ func vecOpDecodeOp(flag []byte) (int, error) {
 		return vecOpSub, nil
 	case flag[31] == '*':
 		return vecOpMul, nil
+	case flag[31] == 'P':
+		return vecOpPermute, nil
 	case vecOpIsDotProduct(flag):
 		return vecOpDot, nil
 	}
@@ -129,6 +130,11 @@ func vecOpParseInput(input []byte) (op int, modulus, inBit, outBit, outSide uint
 		return 0, 0, 0, 0, 0, nil, 0, errors.New("vecop: outSide must be 0 or 1")
 	}
 
+	// PERMUTE requires modulus == 0
+	if op == vecOpPermute && modulus != 0 {
+		return 0, 0, 0, 0, 0, nil, 0, errors.New("vecop: PERMUTE requires modulus=0")
+	}
+
 	laneData := input[160:]
 	if len(laneData)%4 != 0 {
 		return 0, 0, 0, 0, 0, nil, 0, errors.New("vecop: lane data not 4-byte aligned")
@@ -170,6 +176,15 @@ func vecOpKernelGo(in, out []uint32, N int, inBit, outBit, outSide uint32, op in
 	// Compute
 	C := make([]uint32, N)
 	switch op {
+	case vecOpPermute:
+		for j := 0; j < N; j++ {
+			idx := A[j]
+			if int(idx) < N {
+				C[j] = B[idx]
+			} else {
+				C[j] = 0
+			}
+		}
 	case vecOpDot:
 		var acc uint64
 		for j := 0; j < N; j++ {
@@ -194,11 +209,10 @@ func vecOpKernelGo(in, out []uint32, N int, inBit, outBit, outSide uint32, op in
 				}
 			case vecOpSub:
 				if hasMod {
-					// branchless: add mod to avoid underflow, then reduce
 					r = uint64(A[j]) + uint64(mod) - uint64(B[j])
 					r %= uint64(mod)
 				} else {
-					r = uint64(A[j] - B[j]) // uint32 wrapping
+					r = uint64(A[j] - B[j])
 				}
 			case vecOpMul:
 				r = uint64(A[j]) * uint64(B[j])

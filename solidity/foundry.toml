@@ -4,6 +4,7 @@ out = "out"
 libs = ["lib"]
 solc = "0.8.26"
 evm_version = "cancun"
+via_ir = true
 
 # Increase gas limit for LargeN test
 gas_limit = 1_000_000_000
