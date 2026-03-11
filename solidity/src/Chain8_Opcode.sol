@@ -2,8 +2,6 @@
 pragma solidity ^0.8.24;
 
 /// @title Chain8_Opcode — 8 chained VECOP opcode (0x4c) via stub, double-buffer
-/// @notice Two calldata buffers with identical arg blocks. returndatacopy lands
-///         directly into the other buffer's data zone → zero copy.
 contract Chain8_Opcode {
 
     uint256 constant q = 12289;
@@ -26,91 +24,96 @@ contract Chain8_Opcode {
         external
         returns (uint256 gasUsed, uint256[] memory out)
     {
-        uint256 n2 = a.length;
-        require(n2 >= 2 && n2 % 2 == 0, "bad len");
-        uint256 N = n2 / 2;
-
-        uint256 bit;
-        { uint256 tmp = N; while (tmp > 1) { tmp >>= 1; bit++; } }
-
         address _stub = stub;
 
         assembly ("memory-safe") {
-            let packedLen := mul(n2, 4)
-            let cdLen     := add(256, packedLen)   // args + data
+            let n2 := a.length
+            if or(lt(n2, 2), and(n2, 1)) { revert(0, 0) }
 
-            // ── Two identical calldata buffers ──────────────────────
-            let cd0 := mload(0x40)
-            let cd1 := add(cd0, cdLen)
-            mstore(0x40, add(cd1, cdLen))
+            // Spill n2 and _stub to scratch memory
+            mstore(0x00, n2)
 
-            // Args block cd0
-            mstore(cd0,              0)            // unused
-            mstore(add(cd0, 32),     packedLen)    // inLen
-            mstore(add(cd0, 64),     0)            // unused
-            mstore(add(cd0, 96),     bit)          // inBit
-            mstore(add(cd0, 128),    bit)          // outBit
-            mstore(add(cd0, 160),    0)            // outSide
-            mstore(add(cd0, 192),    0)            // op = ADD
-            mstore(add(cd0, 224),    q)            // modulus
-            // Args block cd1 (identical)
-            mstore(cd1,              0)
-            mstore(add(cd1, 32),     packedLen)
-            mstore(add(cd1, 64),     0)
-            mstore(add(cd1, 96),     bit)
-            mstore(add(cd1, 128),    bit)
-            mstore(add(cd1, 160),    0)
-            mstore(add(cd1, 192),    0)
-            mstore(add(cd1, 224),    q)
+            let B := mload(0x40)
+            // cdLen = 256 + n2*4, allocate 2x
+            mstore(0x40, add(B, shl(1, add(256, mul(n2, 4)))))
 
-            // ── Pack calldata → cd0 data zone (LE uint32) ──────────
-            let data0  := add(cd0, 256)
-            let cdBase := a.offset
-            for { let i := 0 } lt(i, n2) { i := add(i, 1) } {
-                let v := and(calldataload(add(cdBase, mul(i, 32))), 0xffffffff)
-                let d := mul(i, 4)
-                mstore8(add(data0, d),           and(v, 0xff))
-                mstore8(add(data0, add(d, 1)),   and(shr(8,  v), 0xff))
-                mstore8(add(data0, add(d, 2)),   and(shr(16, v), 0xff))
-                mstore8(add(data0, add(d, 3)),   and(shr(24, v), 0xff))
+            // ── Headers ────────────────────────────────────────
+            {
+                let bit := 0
+                let tmp := shr(1, mload(0x00))
+                for { } gt(tmp, 1) { } { tmp := shr(1, tmp) bit := add(bit, 1) }
+
+                let pl := mul(mload(0x00), 4)
+                mstore(B,              0)
+                mstore(add(B, 32),     pl)
+                mstore(add(B, 64),     0)
+                mstore(add(B, 96),     bit)
+                mstore(add(B, 128),    bit)
+                mstore(add(B, 160),    0)
+                mstore(add(B, 192),    0)
+                mstore(add(B, 224),    q)
+
+                let cl := add(256, pl)
+                mstore(add(B, cl),              0)
+                mstore(add(add(B, cl), 32),     pl)
+                mstore(add(add(B, cl), 64),     0)
+                mstore(add(add(B, cl), 96),     bit)
+                mstore(add(add(B, cl), 128),    bit)
+                mstore(add(add(B, cl), 160),    0)
+                mstore(add(add(B, cl), 192),    0)
+                mstore(add(add(B, cl), 224),    q)
             }
 
-            // ── Ping-pong: 8 calls, zero copy ──────────────────────
-            let src := cd0
-            let dst := cd1
-
-            let g0 := gas()
-
-            for { let c := 0 } lt(c, 8) { c := add(c, 1) } {
-                if iszero(call(gas(), _stub, 0, src, cdLen, 0, 0)) {
-                    revert(0, 0)
+            // ── Pack LE uint32 → B+256 ─────────────────────────
+            {
+                let cd := a.offset
+                let nn := mload(0x00)
+                for { let i := 0 } lt(i, nn) { i := add(i, 1) } {
+                    let v := and(calldataload(add(cd, mul(i, 32))), 0xffffffff)
+                    let d := add(add(B, 256), mul(i, 4))
+                    mstore8(d,           and(v, 0xff))
+                    mstore8(add(d, 1),   and(shr(8,  v), 0xff))
+                    mstore8(add(d, 2),   and(shr(16, v), 0xff))
+                    mstore8(add(d, 3),   and(shr(24, v), 0xff))
                 }
-                // Return data → dst's data zone directly
-                returndatacopy(add(dst, 256), 0, packedLen)
-                // Swap
-                let tmp := src
-                src := dst
-                dst := tmp
             }
 
-            gasUsed := sub(g0, gas())
+            // ── Ping-pong ──────────────────────────────────────
+            {
+                let cl  := add(256, mul(mload(0x00), 4))
+                let pl  := mul(mload(0x00), 4)
+                let src := B
+                let dst := add(B, cl)
+                let g0  := gas()
+                for { let c := 0 } lt(c, 8) { c := add(c, 1) } {
+                    if iszero(call(gas(), _stub, 0, src, cl, 0, 0)) {
+                        revert(0, 0)
+                    }
+                    returndatacopy(add(dst, 256), 0, pl)
+                    let t := src
+                    src := dst
+                    dst := t
+                }
+                gasUsed := sub(g0, gas())
+                mstore(0x20, src)
+            }
 
-            // ── Unpack from src's data zone (LE → uint256[]) ────────
-            let rd := add(src, 256)
-            out := mload(0x40)
-            mstore(out, n2)
-            let oD := add(out, 32)
-            mstore(0x40, add(oD, mul(n2, 32)))
-
-            for { let i := 0 } lt(i, n2) { i := add(i, 1) } {
-                let d := mul(i, 4)
-                let word := mload(add(rd, d))
-                let v := or(
-                    or(and(shr(248, word), 0xff),
-                       shl(8,  and(shr(240, word), 0xff))),
-                    or(shl(16, and(shr(232, word), 0xff)),
-                       shl(24, and(shr(224, word), 0xff))))
-                mstore(add(oD, mul(i, 32)), v)
+            // ── Unpack LE → uint256[] ──────────────────────────
+            {
+                let nn := mload(0x00)
+                out := mload(0x40)
+                mstore(out, nn)
+                mstore(0x40, add(add(out, 32), mul(nn, 32)))
+                let rd := add(mload(0x20), 256)
+                for { let i := 0 } lt(i, nn) { i := add(i, 1) } {
+                    let word := mload(add(rd, mul(i, 4)))
+                    let v := or(
+                        or(and(shr(248, word), 0xff),
+                           shl(8,  and(shr(240, word), 0xff))),
+                        or(shl(16, and(shr(232, word), 0xff)),
+                           shl(24, and(shr(224, word), 0xff))))
+                    mstore(add(add(out, 32), mul(i, 32)), v)
+                }
             }
         }
     }

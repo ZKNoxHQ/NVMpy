@@ -179,7 +179,7 @@ contract FalconNTT_Yul {
         bytes memory zRaw = ZETAS_PACKED;
 
         assembly ("memory-safe") {
-            let zp := add(zRaw, 32)  // skip bytes length
+            mstore(0x00, add(zRaw, 32))  // zp spilled to scratch
 
             // Memory layout: data(2048) | vecBuf(2208) | tmp(2048) | out(2048)
             let data := mload(0x40)
@@ -228,7 +228,7 @@ contract FalconNTT_Yul {
                         case 0 {
                             // Twiddle: zetas[base_idx + (idx >> (s+1))]
                             let k := add(base_idx, shr(add(s, 1), idx))
-                            let zval := and(shr(sub(224, shl(5, and(k, 7))), mload(add(zp, shl(5, shr(3, k))))), 0xffffffff)
+                            let zval := and(shr(sub(224, shl(5, and(k, 7))), mload(add(mload(0x00), shl(5, shr(3, k))))), 0xffffffff)
                             wrd := or(wrd, shl(sh, zval))
                         }
                         default {
@@ -312,7 +312,7 @@ contract FalconNTT_Yul {
         bytes memory zRaw = ZETAS_PACKED;
 
         assembly ("memory-safe") {
-            let zp := add(zRaw, 32)
+            mstore(0x00, add(zRaw, 32))  // zp spilled to scratch
 
             let data := mload(0x40)
             mstore(0x40, add(data, 8352))
@@ -372,7 +372,7 @@ contract FalconNTT_Yul {
                         switch and(idx, shl(s, 1))
                         case 0 {
                             let k := sub(kTop, shr(add(s, 1), idx))
-                            let zval := and(shr(sub(224, shl(5, and(k, 7))), mload(add(zp, shl(5, shr(3, k))))), 0xffffffff)
+                            let zval := and(shr(sub(224, shl(5, and(k, 7))), mload(add(mload(0x00), shl(5, shr(3, k))))), 0xffffffff)
                             let negz := sub(q, zval)
                             wrd := or(wrd, shl(sh, negz))
                         }

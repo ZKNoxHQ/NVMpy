@@ -2,7 +2,8 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-GETH_BIN="${1:-$HOME/go-ethereum/build/bin/geth}"
+GETH_DIR="${GETH_DIR:-$HOME/go-ethereum}"
+GETH_BIN="$GETH_DIR/build/bin/geth"
 SOLIDITY_DIR="$SCRIPT_DIR/solidity"
 GETH_PORT=8559
 GETH_PID=""
@@ -21,13 +22,39 @@ cleanup() {
 }
 trap cleanup EXIT
 
-[ -x "$GETH_BIN" ] || die "geth: $GETH_BIN"
+[ -f "$GETH_DIR/Makefile" ] || die "Not a geth tree: $GETH_DIR"
 for t in forge cast jq python3; do command -v "$t" &>/dev/null || die "Missing: $t"; done
 
 echo ""
 echo -e "${B}═══════════════════════════════════════════════════════${N}"
-echo -e "${B}  FalconNTT — WHERE merge + mcopy + zero-copy layout${N}"
+echo -e "${B}  FalconNTT — WHERE merge + zero-copy layout${N}"
 echo -e "${B}═══════════════════════════════════════════════════════${N}"
+
+echo ""
+echo -e "${B}── Step 0 : Update precompile & rebuild geth ──${N}"
+VMDIR="$GETH_DIR/core/vm"
+cp "$SCRIPT_DIR/precompile/contracts_vecop.go"     "$VMDIR/"
+cp "$SCRIPT_DIR/precompile/contracts_vecop_run.go"  "$VMDIR/"
+info "Copied Go precompile files"
+
+CONTRACTS="$VMDIR/contracts.go"
+if ! grep -q 'vecOpPrecompile' "$CONTRACTS"; then
+    for MAP in PrecompiledContractsOsaka PrecompiledContractsPrague PrecompiledContractsCancun; do
+        AL=$(grep -n "$MAP = PrecompiledContracts{" "$CONTRACTS" | head -1 | cut -d: -f1)
+        [ -n "$AL" ] && break
+    done
+    if [ -n "${AL:-}" ]; then
+        CL=$(awk -v s="$AL" 'NR>=s{d+=gsub(/{/,"{");d-=gsub(/}/,"}")}NR>s&&d<=0{print NR;exit}' "$CONTRACTS")
+        E='	common.BytesToAddress([]byte{0x20}): &vecOpPrecompile{}, // VECOP precompile'
+        sed -i "${CL}i\\${E}" "$CONTRACTS"
+        info "Registered precompile"
+    fi
+fi
+
+cd "$GETH_DIR"
+CGO_ENABLED=1 make geth 2>&1 | tail -3
+[ -x "$GETH_BIN" ] || die "geth build failed"
+ok "geth rebuilt with WHERE support"
 
 echo ""
 echo -e "${B}── Step 1 : Compile ──${N}"
@@ -137,7 +164,7 @@ Y_FWD=$(bench "${YUL:-}" "gasNttFwdYul")
 Y_INV=$(bench "${YUL:-}" "gasNttInvYul")
 
 echo -e "${B}  ┌──────────────┬──────────────┬──────────────┐${N}"
-echo -e "${B}  │              │  Pure Yul    │  WHERE+mcopy │${N}"
+echo -e "${B}  │              │  Pure Yul    │    WHERE     │${N}"
 echo -e "${B}  ├──────────────┼──────────────┼──────────────┤${N}"
 printf   "  │ NTT forward  │ %12s │ %12s │\n" "${Y_FWD:-n/a}" "${P_FWD:-n/a}"
 printf   "  │ NTT inverse  │ %12s │ %12s │\n" "${Y_INV:-n/a}" "${P_INV:-n/a}"
