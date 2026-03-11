@@ -195,9 +195,13 @@ contract FalconNTT_Inv {
                 // [12265, 12265] → all 512 elements = n^-1 mod q
                 mstore(add(B, 4416), 0x00002fe900002fe9000000000000000000000000000000000000000000000000)
                 if iszero(staticcall(gas(), 0x20, add(B, 4256), 4256, add(B, 8672), 2048)) { revert(0,0) }
-                for { let i := 0 } lt(i, 64) { i := add(i, 1) } {
-                    mstore(add(add(B, 10720), shl(5, i)), mload(add(add(B, 160), shl(5, i))))
-                }
+                // Copy data → mrgd via WHERE(mask=0) identity
+                mstore(B, 0x57)
+                mstore(add(B, 32), 0)
+                mstore(add(B, 64), 9)
+                mstore(add(B, 96), 9)
+                mstore(add(B, 128), 0)
+                if iszero(staticcall(gas(), 0x20, B, 4256, add(B, 10720), 2048)) { revert(0,0) }
                 mstore(add(B, 8512), 0x2a)
                 mstore(add(B, 8544), 12289)
                 mstore(add(B, 8576), 9)
