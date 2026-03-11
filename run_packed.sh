@@ -2,7 +2,8 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-GETH_BIN="${1:-$HOME/go-ethereum/build/bin/geth}"
+GETH_DIR="${GETH_DIR:-$HOME/go-ethereum}"
+GETH_BIN="$GETH_DIR/build/bin/geth"
 SOLIDITY_DIR="$SCRIPT_DIR/solidity"
 GETH_PORT=8559
 GETH_PID=""
@@ -21,13 +22,39 @@ cleanup() {
 }
 trap cleanup EXIT
 
-[ -x "$GETH_BIN" ] || die "geth: $GETH_BIN"
+[ -f "$GETH_DIR/Makefile" ] || die "Not a geth tree: $GETH_DIR"
 for t in forge cast jq python3; do command -v "$t" &>/dev/null || die "Missing: $t"; done
 
 echo ""
 echo -e "${B}═══════════════════════════════════════════════════════${N}"
-echo -e "${B}  FalconNTT v7 — full-buffer, zero-copy layout${N}"
+echo -e "${B}  FalconNTT — WHERE merge + zero-copy layout${N}"
 echo -e "${B}═══════════════════════════════════════════════════════${N}"
+
+echo ""
+echo -e "${B}── Step 0 : Update precompile & rebuild geth ──${N}"
+VMDIR="$GETH_DIR/core/vm"
+cp "$SCRIPT_DIR/precompile/contracts_vecop.go"     "$VMDIR/"
+cp "$SCRIPT_DIR/precompile/contracts_vecop_run.go"  "$VMDIR/"
+info "Copied Go precompile files"
+
+CONTRACTS="$VMDIR/contracts.go"
+if ! grep -q 'vecOpPrecompile' "$CONTRACTS"; then
+    for MAP in PrecompiledContractsOsaka PrecompiledContractsPrague PrecompiledContractsCancun; do
+        AL=$(grep -n "$MAP = PrecompiledContracts{" "$CONTRACTS" | head -1 | cut -d: -f1)
+        [ -n "$AL" ] && break
+    done
+    if [ -n "${AL:-}" ]; then
+        CL=$(awk -v s="$AL" 'NR>=s{d+=gsub(/{/,"{");d-=gsub(/}/,"}")}NR>s&&d<=0{print NR;exit}' "$CONTRACTS")
+        E='	common.BytesToAddress([]byte{0x20}): &vecOpPrecompile{}, // VECOP precompile'
+        sed -i "${CL}i\\${E}" "$CONTRACTS"
+        info "Registered precompile"
+    fi
+fi
+
+cd "$GETH_DIR"
+CGO_ENABLED=1 make geth 2>&1 | tail -3
+[ -x "$GETH_BIN" ] || die "geth build failed"
+ok "geth rebuilt with WHERE support"
 
 echo ""
 echo -e "${B}── Step 1 : Compile ──${N}"
@@ -36,7 +63,7 @@ ok "forge build"
 
 echo ""
 echo -e "${B}── Step 2 : Start geth ──${N}"
-GETH_DATA_DIR="$(mktemp -d /tmp/nttv7-XXXXXX)"
+GETH_DATA_DIR="$(mktemp -d /tmp/nttwhere-XXXXXX)"
 "$GETH_BIN" --dev --dev.period=0 --dev.gaslimit 500000000 --rpc.gascap 0 \
     --http --http.port="$GETH_PORT" --http.api="eth,net,web3,personal" \
     --datadir="$GETH_DATA_DIR" --verbosity=1 2>"$GETH_DATA_DIR/geth.log" &
@@ -131,13 +158,13 @@ bench() {
     python3 -c "v='${raw}'.split()[0].strip(); print(int(v,16) if v.startswith('0x') else int(v))" 2>/dev/null || echo ""
 }
 
-P_FWD=$(bench "$PACKED"    "gasNttForward")
-P_INV=$(bench "$PACKED"    "gasNttInverse")
-Y_FWD=$(bench "${YUL:-}"   "gasNttFwdYul")
-Y_INV=$(bench "${YUL:-}"   "gasNttInvYul")
+P_FWD=$(bench "$PACKED" "gasNttForward")
+P_INV=$(bench "$PACKED" "gasNttInverse")
+Y_FWD=$(bench "${YUL:-}" "gasNttFwdYul")
+Y_INV=$(bench "${YUL:-}" "gasNttInvYul")
 
 echo -e "${B}  ┌──────────────┬──────────────┬──────────────┐${N}"
-echo -e "${B}  │              │  Pure Yul    │  Packed v7   │${N}"
+echo -e "${B}  │              │  Pure Yul    │    WHERE     │${N}"
 echo -e "${B}  ├──────────────┼──────────────┼──────────────┤${N}"
 printf   "  │ NTT forward  │ %12s │ %12s │\n" "${Y_FWD:-n/a}" "${P_FWD:-n/a}"
 printf   "  │ NTT inverse  │ %12s │ %12s │\n" "${Y_INV:-n/a}" "${P_INV:-n/a}"
@@ -146,7 +173,7 @@ echo -e "${B}  └──────────────┴─────�
 if [ -n "$Y_FWD" ] && [ -n "$P_FWD" ] && [ "$P_FWD" -gt 0 ] 2>/dev/null; then
     R1=$(python3 -c "print(f'{int(${Y_FWD})/int(${P_FWD}):.2f}')")
     echo ""
-    echo -e "  ${G}Ratio Pure Yul / Packed v7 = ${R1}×${N}"
+    echo -e "  ${G}Ratio Pure Yul / WHERE = ${R1}×${N}"
 fi
 
 echo ""

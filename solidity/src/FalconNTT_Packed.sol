@@ -2,19 +2,16 @@
 pragma solidity ^0.8.24;
 import "./FalconNTT_Fwd.sol";
 import "./FalconNTT_Inv.sol";
-
 contract FalconNTT_Packed {
     uint256 constant Q = 12289;
     uint256 constant NELEMS = 512;
     FalconNTT_Fwd public immutable fwd;
     FalconNTT_Inv public immutable inv;
     constructor() { fwd = new FalconNTT_Fwd(); inv = new FalconNTT_Inv(); }
-
     function nttForward(uint256[] memory a) public view returns (uint256[] memory) { return fwd.nttForward(a); }
     function nttInverse(uint256[] memory a) public view returns (uint256[] memory) { return inv.nttInverse(a); }
     function gasNttForward() external view returns (uint256) { return fwd.gasNttForward(); }
     function gasNttInverse() external view returns (uint256) { return inv.gasNttInverse(); }
-
     function testRoundtrip() external view returns (bool) {
         uint256[] memory a = _testPoly();
         uint256[] memory rec = inv.nttInverse(fwd.nttForward(a));

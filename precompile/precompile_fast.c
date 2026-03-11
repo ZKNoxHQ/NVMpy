@@ -19,7 +19,7 @@
 #include <string.h>
 #include <stdlib.h>
 
-typedef enum { OP_ADD = 0, OP_SUB = 1, OP_MUL = 2, OP_DOT = 3, OP_PERMUTE = 4 } vecop_t;
+typedef enum { OP_ADD = 0, OP_SUB = 1, OP_MUL = 2, OP_DOT = 3, OP_PERMUTE = 4, OP_WHERE = 5, OP_REPEAT = 6 } vecop_t;
 
 /* -----------------------------------------------------------------------
  * Barrett precomputation: mu = floor(2^64 / m)
@@ -312,7 +312,7 @@ void vecop_precompile_avx2(
     int in_identity  = (N > 0) && (((size_t)1 << inIndexBit) == N);
     int out_identity = (N > 0) && (((size_t)1 << outIndexBit) == N);
 
-    if (in_identity && out_identity && op != OP_DOT && op != OP_PERMUTE) {
+    if (in_identity && out_identity && op != OP_DOT && op != OP_PERMUTE && op != OP_REPEAT) {
         const uint32_t* A = in;
         const uint32_t* B = in + N;
         uint32_t* C = out + (outSide ? N : 0);
@@ -375,11 +375,21 @@ void vecop_precompile_avx2(
         goto do_scatter;
     }
 
-    /* OP_PERMUTE: C[j] = B[A[j]] (A = indices, B = data) */
+    /* OP_PERMUTE: C[j] = B[A[j]]  (A = indices, B = data, OOB → 0) */
     if (op == OP_PERMUTE) {
         for (size_t j = 0; j < N; j++) {
             uint32_t idx = A[j];
             C[j] = (idx < (uint32_t)N) ? B[idx] : 0;
+        }
+        goto do_scatter;
+    }
+
+    /* OP_REPEAT: C[j] = A[(j * K) / N], K = modulus field */
+    if (op == OP_REPEAT) {
+        uint32_t K = modulus;
+        if (K == 0 || K > (uint32_t)N) K = (uint32_t)N;
+        for (size_t j = 0; j < N; j++) {
+            C[j] = A[(j * K) / N];
         }
         goto do_scatter;
     }
@@ -392,4 +402,50 @@ do_scatter:
     fast_scatter(out, C, N, outIndexBit, outSide);
 
     if (heap_alloc) { free(A); free(B); free(C); }
+}
+
+/* -----------------------------------------------------------------------
+ * WHERE: mask-based mux.  C[j] = mask_bit(j) ? B[j] : A[j]
+ *
+ * mask is 32 bytes (256 bits max).
+ * Bit (7 - j%8) of byte (j/8) selects B when 1, A when 0.
+ * Same gather/scatter as all other ops.
+ * --------------------------------------------------------------------- */
+void vecop_where(
+    const uint32_t* in,
+    uint32_t*       out,
+    size_t          N,
+    uint32_t        inIndexBit,
+    uint32_t        outIndexBit,
+    uint32_t        outSide,
+    const uint8_t*  mask)
+{
+    size_t total = 2 * N;
+    memcpy(out, in, total * sizeof(uint32_t));
+
+#define WHERE_STACK 512
+    uint32_t A_s[WHERE_STACK + 8] __attribute__((aligned(32)));
+    uint32_t B_s[WHERE_STACK + 8] __attribute__((aligned(32)));
+    uint32_t C_s[WHERE_STACK + 8] __attribute__((aligned(32)));
+
+    uint32_t *A = A_s, *B = B_s, *C = C_s;
+    int heap = 0;
+    if (N > WHERE_STACK) {
+        A = (uint32_t*)aligned_alloc(32, (N + 8) * sizeof(uint32_t));
+        B = (uint32_t*)aligned_alloc(32, (N + 8) * sizeof(uint32_t));
+        C = (uint32_t*)aligned_alloc(32, (N + 8) * sizeof(uint32_t));
+        heap = 1;
+    }
+
+    fast_gather(A, B, in, N, inIndexBit);
+
+    for (size_t j = 0; j < N; j++) {
+        size_t byte_idx = (j % 256) / 8;
+        size_t bit_idx  = 7 - (j % 8);
+        int sel = (mask[byte_idx] >> bit_idx) & 1;
+        C[j] = sel ? B[j] : A[j];
+    }
+
+    fast_scatter(out, C, N, outIndexBit, outSide);
+    if (heap) { free(A); free(B); free(C); }
 }

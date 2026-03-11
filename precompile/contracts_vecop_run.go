@@ -4,12 +4,18 @@ package vm
 
 // Run executes the VECOP precompile using the pure-Go kernel.
 func (v *vecOpPrecompile) Run(input []byte) ([]byte, error) {
-	op, mod, inBit, outBit, outSide, in, N, err := vecOpParseInput(input)
+	op, mod, inBit, outBit, outSide, in, N, maskBytes, err := vecOpParseInput(input)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]uint32, 2*N)
-	vecOpKernelGo(in, out, N, inBit, outBit, outSide, op, mod)
+
+	if op == vecOpWhere {
+		vecOpKernelWhere(in, out, N, inBit, outBit, outSide, maskBytes)
+	} else {
+		vecOpKernelGo(in, out, N, inBit, outBit, outSide, op, mod)
+	}
+
 	return vecOpEncodeBE(out), nil
 }
 
