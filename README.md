@@ -1,178 +1,264 @@
-# VECOP — Vector Operations Precompile for Ethereum
+# NVMpy — VECOP Precompile for Post-Quantum Ethereum
 
-VECOP is an Ethereum precompile (address `0x20`) providing hardware-accelerated modular vector arithmetic. It targets post-quantum cryptography workloads on-chain — NTT-based polynomial multiplication for lattice signatures (Falcon, Dilithium/ML-DSA).
+VECOP is an Ethereum precompile (address `0x20`) providing hardware-accelerated modular vector arithmetic. It targets post-quantum cryptography on-chain — Falcon-512 NTT polynomial multiplication at 42K gas (9.3× faster than pure Yul).
 
-## Architecture
+**EIP-7885** — vectorized arithmetic for lattice-based signatures.
+
+## Repository Structure
 
 ```
-vecop/
-├── gethfork/               ← Geth fork: precompile implementation + calibration
-│   ├── contracts_vecop.go          PureGo kernel (all platforms)
-│   ├── contracts_vecop_run.go      Build tag dispatch (purego default)
-│   ├── contracts_vecop_cgo.go      CGO bridge (build tag: vecop_avx2)
-│   ├── contracts_vecop_test.go     Go unit tests (7 tests)
-│   ├── precompile_fast.c           AVX2 kernel (Barrett reduction)
-│   ├── precompile_vecop.h          C header
-│   ├── run_all.sh                  One-click: patch geth + build + test
-│   ├── create_vecop_fork.sh        Minimal: just patch geth source
-│   └── calibration/
-│       ├── calibration_bench_test.go   Go benchmarks (ADD/SUB/MUL/DOT × N)
-│       ├── calibrate_gas.py            Linear regression → gas formula
-│       └── setup_and_calibrate.sh      Run benchmarks + compute gas
+NVMpy/
+├── precompile/
+│   ├── contracts_vecop.go              Pure Go kernel (7 ops, all platforms)
+│   ├── contracts_vecop_run.go          Build-tag dispatch (pure Go default)
+│   ├── contracts_vecop_ckernel.go      CGO bridge to C/AVX2 kernel
+│   ├── contracts_vecop_test.go         Go unit tests (36 tests)
+│   ├── contracts_vecop_bench_test.go   Go kernel benchmarks (all ops × all sizes)
+│   ├── contracts_vecop_cbench_test.go  C/AVX2 kernel benchmarks
+│   ├── precompile_fast.c              AVX2 kernel (Barrett reduction)
+│   └── precompile_fast.h              C header
 │
-└── solidity/               ← Solidity: on-chain tests + Falcon NTT
-    ├── foundry.toml
-    ├── run_forge_tests.sh          One-click: build geth + deploy + test + gas
-    ├── src/
-    │   ├── VecOpTest.sol           VECOP precompile test harness (6 tests)
-    │   └── FalconNTT.sol           Falcon-512 NTT via VECOP (27 calls/NTT)
-    └── README.md
+├── solidity/
+│   ├── foundry.toml                   via_ir=true, solc 0.8.26, cancun
+│   └── src/
+│       ├── FalconNTT_Fwd.sol          Forward NTT (zero-copy, inline constants)
+│       ├── FalconNTT_Inv.sol          Inverse NTT (zero-copy, inline constants)
+│       ├── FalconNTT_Packed.sol       Test harness (roundtrip, linearity, convolution)
+│       ├── FalconNTT_Yul.sol          Reference: pure Yul NTT (393K gas)
+│       ├── VecOpBench.sol             Per-op EVM gas benchmarks
+│       ├── Chain8.sol                 8-chained VECOP staticcalls
+│       └── Chain8_Opcode.sol          Same, opcode path
+│
+├── rebuild_and_test.sh                Full pipeline: integrate + build + test + bench
+├── run_packed.sh                      Compile + deploy + NTT tests + gas table
+├── benchmark.sh                       Go/C/AVX2 kernel calibration (all ops × N)
+├── test_precompile.sh                 Go unit test runner
+├── BENCHMARKS.md                      Raw benchmark data tables
+└── README.md                          This file
 ```
 
 ## Precompile Specification
 
 **Address**: `0x20`
 
-**Input ABI** (160-byte header + lane data):
+### Input ABI
+
+160-byte header followed by packed big-endian uint32 lane data:
 
 | Offset | Size | Field | Description |
-|--------|------|-------|-------------|
-| 0 | 32 | op | `'+'` (0x2B), `'-'` (0x2D), `'*'` (0x2A), `"dot-product"` |
-| 32 | 32 | modulus | Modular arithmetic mod this value (0 = no mod) |
-| 64 | 32 | inIndexBit | Bit index for input gather (NTT butterfly layer) |
-| 96 | 32 | outIndexBit | Bit index for output scatter |
-| 128 | 32 | outSide | Which side to write (0 or 1) |
-| 160 | 4×2N | lanes | Big-endian uint32 values: A[0..N-1], B[0..N-1] |
+|---|---|---|---|
+| 0 | 32 | opFlag | Operation selector (see below) |
+| 32 | 32 | modulus | Modular arithmetic mod this value. WHERE: raw 32-byte mask. REPEAT: K value. |
+| 64 | 32 | inIndexBit | Bit position for input gather |
+| 96 | 32 | outIndexBit | Bit position for output scatter |
+| 128 | 32 | outSide | Which side to write result (0 or 1) |
+| 160 | 4×2N | lanes | `A[0..N-1]` then `B[0..N-1]`, big-endian uint32 |
 
-**Operations**: elementwise on N-element vectors A, B:
-- **ADD**: `C[i] = (A[i] + B[i]) % mod`
-- **SUB**: `C[i] = (A[i] + mod - B[i]) % mod` (branchless)
-- **MUL**: `C[i] = (A[i] * B[i]) % mod`
-- **DOT**: scalar `Σ A[i] * B[i] % mod`
+### Operations (7 total)
 
-**Gather/scatter**: `inIndexBit` selects which bit of the index determines A vs B side. This maps directly to NTT butterfly layers without external permutations.
+| Op | Flag (byte 31) | Semantics | modulus field |
+|---|---|---|---|
+| **ADD** | `+` (0x2B) | `C[j] = (A[j] + B[j]) % mod` | modulus |
+| **SUB** | `-` (0x2D) | `C[j] = (A[j] + mod - B[j]) % mod` | modulus |
+| **MUL** | `*` (0x2A) | `C[j] = (A[j] * B[j]) % mod` | modulus |
+| **DOT** | `"dot-product"` | `C[0] = Σ A[j]*B[j] % mod` | modulus |
+| **PERMUTE** | `P` (0x50) | `C[j] = B[A[j]]`, OOB→0 | must be 0 |
+| **WHERE** | `W` (0x57) | `C[j] = mask_bit_j ? B[j] : A[j]` | raw 32-byte mask, tiled at 256 bits |
+| **REPEAT** | `R` (0x52) | `C[j] = A[(j*K)/N]` | K (repeat factor) |
 
-**Gas**: `RequiredGas = 8 + N` (PureGo conservative)
+### Gather/Scatter
 
-## Implementations
+The `inIndexBit` and `outIndexBit` parameters control how 2N input lanes are split into vectors A and B. Bit `b` of lane index `i` determines the side: `(i >> b) & 1 == 0` → A, else → B. This maps directly to NTT layers without external permutations.
 
-### PureGo (default)
-Native `%` operator for all modular ops. No Barrett, no CGO overhead. Runs on all platforms.
+### Gas Formula
 
-**Performance**: ~17 ns/element (MUL mod worst case, i7-1370P)
+Current: `RequiredGas = 50 + N`
 
-### AVX2 (opt-in: `-tags vecop_avx2`)
-C kernel with Barrett reduction via `_mm256_mul_epu32`. 8 elements per cycle, no vectorized DIV.
-
-**Performance**: ~1.3 ns/element (MUL mod, same CPU) — **13× faster**
-
-CGO overhead (~300 ns) makes PureGo faster for N < 16.
+See [Gas Analysis](#gas-analysis) for calibrated alternatives.
 
 ## Quick Start
 
-### 1. Fork geth
+### 1. Full rebuild + test + benchmark
 
 ```bash
-cd gethfork/
-./run_all.sh ~/go-ethereum    # patches geth, builds, runs Go tests
+./rebuild_and_test.sh [GETH_DIR]
 ```
 
-### 2. Run Solidity tests
+Integrates the precompile into geth, builds, runs Go unit tests, deploys Solidity contracts, runs NTT correctness tests, and produces a gas benchmark table for all operations.
+
+### 2. NTT tests only (assumes geth already built)
 
 ```bash
-cd solidity/
-./run_forge_tests.sh ~/go-ethereum
+./run_packed.sh [GETH_BIN]
 ```
 
-This builds geth, starts a `--dev` node, deploys contracts via `cast send`, and runs all tests via `cast call` (executed by geth's EVM with the real precompile).
+Compiles Solidity, starts a geth dev node, deploys FalconNTT_Packed + FalconNTT_Yul, runs 6 correctness tests, cross-checks forward/inverse against Yul reference, and prints gas benchmarks.
 
-### 3. Calibrate gas
+### 3. Kernel calibration benchmarks
 
 ```bash
-cd gethfork/calibration/
-./setup_and_calibrate.sh ~/go-ethereum
+./benchmark.sh [GETH_DIR]
 ```
 
-Runs Go benchmarks at N=4..1024, fits linear regression anchored to ecrecover (3000 gas / ~54μs), outputs `baseGas` and `perElemGas`.
+Runs Go benchmarks for 7 ops × 9 sizes (N=4..1024) in 3 families:
 
-## Gas Analysis
-
-### Precompile cost (RequiredGas)
-
-Formula: `8 + N`
-
-| N | Gas | vs ecrecover (3000 gas) |
+| Family | What it measures | Overhead included |
 |---|---|---|
-| 256 | 264 | 0.09× |
-| 512 | 520 | 0.17× |
-| 1024 | 1032 | 0.34× |
+| `BenchmarkGoKernel*` | Pure Go kernel | None |
+| `BenchmarkCKernel*` | C/AVX2 kernel via CGO | CGO call (~370 ns) |
+| `BenchmarkRun*` | Full `pc.Run()` | Parsing + BE encode/decode + kernel |
 
-### EVM overhead per STATICCALL
+Calibrates against ecrecover (3000 gas) and outputs per-operation gas formulas.
 
-Measured via `gasleft()` before/after:
+Full results: **[BENCHMARKS.md](BENCHMARKS.md)**
 
-| Component | Gas |
-|---|---|
-| STATICCALL warm (EIP-2929) | 100 |
-| RequiredGas (8+N) | 8+N |
-| Internal overhead | ~19 |
-| **Total per call** | **127 + N** |
+## Falcon-512 NTT Implementation
 
-The precompile itself is cheap. The EVM call/data overhead dominates for large N — an inherent limitation of the precompile model vs a native opcode.
+### Architecture
 
-## Falcon-512 NTT
+Each NTT layer is 5 precompile calls (zero-copy memory layout, 12,768 bytes):
 
-`FalconNTT.sol` implements a full Falcon-512 NTT (N=512, q=12289) using VECOP:
+```
+REPEAT (or copy)  →  build zeta_ext
+MUL               →  data × zeta_ext
+ADD               →  upper half (outSide=0)
+SUB               →  lower half (outSide=1)
+WHERE             →  merge halves back to data
+```
 
-- **Forward NTT**: 9 layers × 3 VECOP (MUL + ADD + SUB) = 27 calls
-- **Inverse NTT**: 9 layers × 3 VECOP + 2 scaling MULs = 29 calls
-- **Polynomial multiply**: 2×forward + pointwise + inverse = 85 VECOP calls
-- **Twiddles**: hardcoded as 2048-byte hex constant in bytecode (zero SLOAD)
+9 layers × 5 calls + special cases = **45 staticcalls** per forward NTT.
 
-### Measured gas (geth --dev)
+### Memory Layout (forward, B = base pointer)
 
-| Operation | Gas | VECOP calls |
-|---|---|---|
-| NTT forward | ~5.0M | 27 |
-| NTT inverse | ~5.1M | 29 |
-| Full poly_mul | ~15M | 85 |
+```
+B+0:      mul_h    (160)  — static MUL header
+B+160:    data     (2048) — polynomial coefficients
+B+2208:   zext     (2048) — zeta extension (REPEAT output)
+B+4256:   ar_h     (160)  — ADD/SUB header (rebuilt per layer)
+B+4416:   prod     (2048) — MUL output first half
+B+6464:   (waste)  (2048) — MUL output second half
+B+8512:   wh_h     (160)  — WHERE/REPEAT header (shared)
+B+8672:   o1       (2048) — ADD output / REPEAT input
+B+10720:  o2       (2048) — SUB output
+```
 
-Breakdown: ~2% precompile, ~98% EVM (memory allocation, Solidity loops for merge/prepare, pack/unpack serialization).
+### Key Optimizations
 
-### Correctness tests
+- **Zero-copy**: MUL reads `[data|zext]` directly, no buffer copies
+- **Inline REPEAT constants**: layers s≥1 use inline `mstore` for zeta pairs, eliminating the 6KB `MIXED_ZETAS` constant down to 2KB for s=0 only
+- **2×WHERE merge for s=8**: mask tiling at 256 bits requires two N=256 WHERE calls instead of one N=512
+- **WHERE identity copy**: inverse NTT `data→mrgd` copy replaced by `WHERE(mask=0)` = 662 gas vs 2100 gas loop
+- **Commutative MUL**: `[data|zext]` layout works since `data×zeta = zeta×data`
+
+### Correctness Tests
 
 | Test | Property |
 |---|---|
-| Roundtrip | iNTT(NTT(a)) == a |
-| Linearity | NTT(a+b) == NTT(a) + NTT(b) |
-| Range | all outputs ∈ [0, q) |
-| Zero | NTT(0) == 0 |
-| Identity | a × [1,0,...,0] == a |
-| Convolution | (1+2x+3x²)(4+5x) == 4+13x+22x²+15x³ |
+| Roundtrip | `iNTT(NTT(a)) == a` for all coefficients |
+| Zero | `NTT([0,...,0]) == [0,...,0]` |
+| Linearity | `NTT(a+b) == NTT(a) + NTT(b)` (mod q) |
+| Range | All outputs ∈ [0, 12289) |
+| PolyMul Identity | `a × [1,0,...,0] == a` |
+| Convolution | `(1+2x+3x²)(4+5x) == 4+13x+22x²+15x³` |
 
-## Optimization Notes
+## Benchmarks Summary
 
-### What was done
-- Buffer reuse: 3 fixed `uint32[512]` + 2 `bytes` buffers per NTT, zero allocation in the 9-layer loop
-- Assembly pack/unpack: 8 uint32 per MLOAD/MSTORE word (unrolled)
-- Hardcoded twiddles: `bytes constant` in bytecode, decoded via assembly (~5K gas vs 1M SLOAD)
-- Branchless SUB: `a + mod - b` then single `%` (PureGo), single Barrett (AVX2)
+**CPU**: i7-1370P | **Reference**: ecrecover = 46,741 ns = 3000 gas
 
-### What would help further
-- **MULADD/MULSUB op**: fused multiply-accumulate would cut VECOP calls from 27 to ~18 per NTT
-- **Native opcode** instead of precompile: eliminates STATICCALL overhead (100 gas) and serialization, could reduce NTT from 5M to ~50K gas
-- **Assembly merge/prepare**: current Solidity loops (~25 gas × 512 iterations) could be replaced with word-level assembly
+### C/AVX2 Kernel at N=512 (pure computation cost)
+
+| Op | ns | Calibrated gas | Speedup vs Go |
+|---|---|---|---|
+| ADD | 1,070 | 69 | 8.5× |
+| SUB | 1,109 | 71 | 8.2× |
+| MUL | 1,082 | 69 | 8.2× |
+| DOT | 383 | 25 | 30.0× |
+| PERMUTE | 608 | 39 | 11.3× |
+| WHERE | 881 | 57 | 8.5× |
+| REPEAT | 3,124 | 201 | 3.1× |
+
+### NTT Gas (measured via geth --dev)
+
+| Implementation | Forward | Inverse | Ratio vs Pure Yul |
+|---|---|---|---|
+| Pure Yul (no precompile) | 393,715 | 473,422 | 1.0× |
+| Split-buffer v5 | 221,878 | 229,270 | 1.8× |
+| WHERE merge | 147,453 | ~160,000 | 2.7× |
+| Packed I/O + REPEAT | 71,100 | 82,587 | 5.5× |
+| Zero-copy + inline constants | 54,671 | 62,607 | 7.2× |
+| **REPEAT s≥1 + WHERE identity** | **42,314** | **45,108** | **9.3×** |
+
+Full data: **[BENCHMARKS.md](BENCHMARKS.md)**
+
+## Gas Analysis
+
+### Current formula: `gas = 50 + N`
+
+Applied uniformly to all 7 ops. Total NTT forward RequiredGas = 20,170.
+
+### NTT Forward Cost Breakdown (42,314 gas)
+
+| Component | Gas | % | Description |
+|---|---|---|---|
+| RequiredGas (50+N per call) | 20,170 | 48% | 45 precompile calls |
+| Warm address (100 per call) | 4,500 | 11% | EIP-2929 warm STATICCALL |
+| EVM overhead | 17,644 | 42% | mstore headers, mask setup, inline constants, loops |
+| **Total** | **42,314** | **100%** | |
+
+### Hypothesis 1: Calibrated gas from AVX2 benchmarks
+
+Using ecrecover as anchor (3000 gas = 46,741 ns → 1 gas = 15.58 ns):
+
+| Call type | Count | Current gas/call | Calibrated gas/call | Δ |
+|---|---|---|---|---|
+| REPEAT(N=512) | 8 | 562 | 200 | -362 |
+| MUL(N=512) | 9 | 562 | 69 | -493 |
+| ADD(N=256) | 9 | 306 | 47 | -259 |
+| SUB(N=256) | 9 | 306 | 48 | -258 |
+| WHERE(N=512) | 8 | 562 | 57 | -505 |
+| WHERE(N=256) | 2 | 306 | 33 | -273 |
+| **Total RequiredGas** | **45** | **20,170** | **3,598** | **-16,572** |
+
+**NTT forward with calibrated gas: 42,314 → 25,742 (-39%)**
+
+### Hypothesis 2: Native opcode (no STATICCALL overhead)
+
+Eliminates warm call (100 gas), header mstore (~60 gas), call frame (~50 gas) per call:
+
+| Component | Precompile | Opcode | Savings |
+|---|---|---|---|
+| RequiredGas | 3,598 | 3,598 | 0 |
+| Warm address (100×45) | 4,500 | 0 | -4,500 |
+| Header mstore (5×45) | 2,700 | 0 | -2,700 |
+| Call frame (45) | 2,000 | 0 | -2,000 |
+| Memory for headers | 1,500 | 0 | -1,500 |
+| EVM overhead (remaining) | 11,444 | 11,444 | 0 |
+| **Total** | **25,742** | **15,042** | **-10,700** |
+
+**NTT forward with opcode: ~15K gas**
+
+### Summary
+
+| Scenario | Forward gas | Speedup vs Yul | Speedup vs current |
+|---|---|---|---|
+| Current (50+N) | 42,314 | 9.3× | 1.0× |
+| AVX2-calibrated gas | 25,742 | 15.3× | 1.6× |
+| + Native opcode | ~15,000 | 26× | 2.8× |
+
+### Incompressible floor
+
+With the precompile model, the floor is **~22K gas** (EVM overhead + warm calls), even if RequiredGas = 0. The opcode path is required to break below 22K.
 
 ## Prerequisites
 
 - Go 1.22+
 - [Foundry](https://book.getfoundry.sh/getting-started/installation) (forge, cast)
-- Patched geth (via `gethfork/run_all.sh`)
+- Geth source tree (patched via `rebuild_and_test.sh`)
 
 ## Authors
 
-ZKNOX — Renaud Dubois, Simon Masson, Yoon Hyoung Lee
+ZKNOX — Renaud Dubois, Simon Masson
 
 ## Status
 
-Research prototype — gas formula and ABI are provisional (`TODO: calibrate` in source). Not audited.
+Research prototype for EIP-7885 comparizon. Gas formula and ABI are provisional. Not audited.
