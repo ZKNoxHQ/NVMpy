@@ -83,4 +83,28 @@ contract FalconNTT_Packed {
         a = new uint256[](NELEMS);
         for (uint256 i = 0; i < NELEMS; i++) a[i] = (i * 37 + 5) % Q;
     }
+    /// @notice Hash of packed NTT output for cross-check with opcode implementation
+    function nttForwardHash() external view returns (bytes32) {
+        uint256[] memory r = fwd.nttForward(_testPoly());
+        // Pack 512 uint256 → 2048 bytes (8 uint32 per word, big-endian)
+        uint256 h;
+        assembly {
+            let buf := mload(0x40)
+            let src := add(r, 32)
+            for { let i := 0 } lt(i, 64) { i := add(i, 1) } {
+                let b := mul(i, 256)
+                let w := shl(224, and(mload(add(src, b)), 0xffffffff))
+                w := or(w, shl(192, and(mload(add(src, add(b,  32))), 0xffffffff)))
+                w := or(w, shl(160, and(mload(add(src, add(b,  64))), 0xffffffff)))
+                w := or(w, shl(128, and(mload(add(src, add(b,  96))), 0xffffffff)))
+                w := or(w, shl( 96, and(mload(add(src, add(b, 128))), 0xffffffff)))
+                w := or(w, shl( 64, and(mload(add(src, add(b, 160))), 0xffffffff)))
+                w := or(w, shl( 32, and(mload(add(src, add(b, 192))), 0xffffffff)))
+                w := or(w,          and(mload(add(src, add(b, 224))), 0xffffffff))
+                mstore(add(buf, shl(5, i)), w)
+            }
+            h := keccak256(buf, 2048)
+        }
+        return bytes32(h);
+    }
 }

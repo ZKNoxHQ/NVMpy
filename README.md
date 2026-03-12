@@ -257,8 +257,8 @@ With the precompile model, the floor is **~22K gas** (EVM overhead + warm calls)
 
 ## Authors
 
-ZKNOX — Renaud Dubois, Simon Masson
+ZKNOX — Renaud Dubois, Simon Masson, Yoon Hyoung Lee
 
 ## Status
 
-Research prototype for EIP-7885 comparizon. Gas formula and ABI are provisional. Not audited.
+Research prototype for EIP-7885. Gas formula and ABI are provisional. Not audited.
