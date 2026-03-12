@@ -73,15 +73,18 @@ GETH_BIN="$GETH_DIR/build/bin/geth"
 [ -x "$GETH_BIN" ] || die "geth not built"
 ok "geth built"
 
-# ── Step 4: Compile Yul (opcode NTT) ────────────────────────────
+# ── Step 4: Compile Yul (opcode NTTs) ────────────────────────────
 echo ""
-echo -e "${B}── Step 4 : Compile Yul NTT ──${N}"
-YUL_FILE="$SCRIPT_DIR/solidity2/src/FalconNTT_Fwd_Opcode.yul"
-[ -f "$YUL_FILE" ] || die "Missing $YUL_FILE"
-SOLC_OUT=$(solc --strict-assembly --optimize "$YUL_FILE" 2>&1)
-OPC_BIN=$(echo "$SOLC_OUT" | sed -n '/Binary representation:/,/^$/{ /Binary/d; /^$/d; p; }' | tr -d '[:space:]')
-[ -z "$OPC_BIN" ] && { echo "$SOLC_OUT"; die "solc failed"; }
-echo "  Opcode NTT bytecode: $(( ${#OPC_BIN} / 2 )) bytes"
+echo -e "${B}── Step 4 : Compile Yul NTTs ──${N}"
+for yf in FalconNTT_Fwd_Opcode FalconNTT_Inv_Opcode; do
+    YUL_FILE="$SCRIPT_DIR/solidity2/src/${yf}.yul"
+    [ -f "$YUL_FILE" ] || die "Missing $YUL_FILE"
+    SOLC_OUT=$(solc --strict-assembly --optimize "$YUL_FILE" 2>&1)
+    BIN=$(echo "$SOLC_OUT" | sed -n '/Binary representation:/,/^$/{ /Binary/d; /^$/d; p; }' | tr -d '[:space:]')
+    [ -z "$BIN" ] && { echo "$SOLC_OUT"; die "solc failed on $yf"; }
+    echo "  $yf: $(( ${#BIN} / 2 )) bytes"
+    eval "${yf}_BIN=\$BIN"
+done
 ok "Yul compiled"
 
 # ── Step 5: Start geth ───────────────────────────────────────────
@@ -125,7 +128,8 @@ deploy_raw() {
 
 PACKED=$(deploy_forge FalconNTT_Packed) && ok "FalconNTT_Packed   → $PACKED" || die "deploy Packed"
 YUL=$(deploy_forge FalconNTT_Yul 2>/dev/null) && ok "FalconNTT_Yul      → $YUL" || YUL=""
-OPCODE=$(deploy_raw "$OPC_BIN") && ok "FalconNTT_Opcode   → $OPCODE" || die "deploy Opcode"
+OPC_FWD=$(deploy_raw "$FalconNTT_Fwd_Opcode_BIN") && ok "Opcode Fwd         → $OPC_FWD" || die "deploy Opcode Fwd"
+OPC_INV=$(deploy_raw "$FalconNTT_Inv_Opcode_BIN") && ok "Opcode Inv         → $OPC_INV" || die "deploy Opcode Inv"
 sleep 1
 
 # ── Step 7: Precompile tests ─────────────────────────────────────
@@ -145,29 +149,34 @@ run_test "$PACKED" "testConvolution" "Convolution (precompile)"
 echo ""
 echo -e "${B}── Step 8 : Cross-check Precompile vs Opcode ──${N}"
 
-# Both compute NTT of same test poly: a[i] = (i*37+5) % 12289
-# Compare keccak256 of packed output
-HASH_PRE=$(timeout 120 cast call --rpc-url "$RPC" --from "$ACCOUNT" \
-    "$PACKED" "nttForwardHash()(bytes32)" 2>&1 || echo "ERROR")
-HASH_OPC=$(timeout 120 cast call --rpc-url "$RPC" --from "$ACCOUNT" \
-    "$OPCODE" "0xaabbccdd" 2>&1 || echo "ERROR")
+crosscheck() {
+    local label="$1" pre_addr="$2" pre_sig="$3" opc_addr="$4" opc_sel="$5"
+    local h_pre h_opc
+    h_pre=$(timeout 120 cast call --rpc-url "$RPC" --from "$ACCOUNT" "$pre_addr" "$pre_sig" 2>&1 || echo "ERROR")
+    h_opc=$(timeout 120 cast call --rpc-url "$RPC" --from "$ACCOUNT" "$opc_addr" "$opc_sel" 2>&1 || echo "ERROR")
 
-if echo "$HASH_PRE" | grep -qi "error\|revert"; then
-    fail "Precompile nttForwardHash() failed" "$HASH_PRE"
-elif echo "$HASH_OPC" | grep -qi "error\|revert\|crash"; then
-    fail "Opcode nttForwardHash() failed" "$HASH_OPC"
-else
-    # Normalize: strip whitespace, lowercase
-    H_PRE=$(echo "$HASH_PRE" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
-    H_OPC=$(echo "$HASH_OPC" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
-    if [ "$H_PRE" = "$H_OPC" ]; then
-        ok "NTT output hash: Precompile == Opcode ($H_PRE)"
+    if echo "$h_pre" | grep -qi "error\|revert"; then
+        fail "$label: precompile hash failed" "$(echo "$h_pre" | head -1)"
+    elif echo "$h_opc" | grep -qi "error\|revert\|crash"; then
+        fail "$label: opcode hash failed" "$(echo "$h_opc" | head -1)"
     else
-        fail "NTT output hash MISMATCH"
-        echo "    Precompile: $H_PRE"
-        echo "    Opcode:     $H_OPC"
+        local hp=$(echo "$h_pre" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
+        local ho=$(echo "$h_opc" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
+        if [ "$hp" = "$ho" ]; then
+            ok "$label: Precompile == Opcode"
+        else
+            fail "$label: HASH MISMATCH"
+            echo "    Precompile: $hp"
+            echo "    Opcode:     $ho"
+        fi
     fi
-fi
+}
+
+# Forward: precompile selector = nttForwardHash()(bytes32), opcode selector = 0xaabbccdd
+crosscheck "Forward NTT" "$PACKED" "nttForwardHash()(bytes32)" "$OPC_FWD" "0xaabbccdd"
+
+# Inverse: precompile selector = nttInverseHash()(bytes32), opcode selector = 0xbbccddee
+crosscheck "Inverse NTT" "$PACKED" "nttInverseHash()(bytes32)" "$OPC_INV" "0xbbccddee"
 
 # ── Step 9: Gas comparison ────────────────────────────────────────
 echo ""
@@ -182,18 +191,23 @@ bench() {
 
 G_PRE_FWD=$(bench "$PACKED" "gasNttForward()(uint256)")
 G_PRE_INV=$(bench "$PACKED" "gasNttInverse()(uint256)")
-G_OPC_FWD=$(bench "$OPCODE" "0x7a1a4e46")
+G_OPC_FWD=$(bench "$OPC_FWD" "0x7a1a4e46")
+G_OPC_INV=$(bench "$OPC_INV" "0x8d1cc925")
 G_YUL_FWD=""; G_YUL_INV=""
 [ -n "$YUL" ] && G_YUL_FWD=$(bench "$YUL" "gasNttFwdYul()(uint256)") && G_YUL_INV=$(bench "$YUL" "gasNttInvYul()(uint256)")
 
 printf "  ${B}%-18s %12s %12s %12s${N}\n" "" "Pure Yul" "Precompile" "Opcode"
 printf "  %-18s %12s %12s %12s\n" "NTT forward" "${G_YUL_FWD:-n/a}" "${G_PRE_FWD:-err}" "${G_OPC_FWD:-err}"
-printf "  %-18s %12s %12s %12s\n" "NTT inverse" "${G_YUL_INV:-n/a}" "${G_PRE_INV:-err}" "n/a"
+printf "  %-18s %12s %12s %12s\n" "NTT inverse" "${G_YUL_INV:-n/a}" "${G_PRE_INV:-err}" "${G_OPC_INV:-err}"
 
 if [ -n "$G_PRE_FWD" ] && [ -n "$G_OPC_FWD" ] && [ "$G_OPC_FWD" -gt 0 ] 2>/dev/null; then
-    DIFF=$((G_PRE_FWD - G_OPC_FWD))
+    DIFF_F=$((G_PRE_FWD - G_OPC_FWD))
     echo ""
-    echo -e "  ${G}Precompile → Opcode savings: ${DIFF} gas${N}"
+    echo -e "  ${G}Forward savings: ${DIFF_F} gas (precompile → opcode)${N}"
+fi
+if [ -n "$G_PRE_INV" ] && [ -n "$G_OPC_INV" ] && [ "$G_OPC_INV" -gt 0 ] 2>/dev/null; then
+    DIFF_I=$((G_PRE_INV - G_OPC_INV))
+    echo -e "  ${G}Inverse savings: ${DIFF_I} gas (precompile → opcode)${N}"
 fi
 
 echo ""

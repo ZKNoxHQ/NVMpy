@@ -86,8 +86,13 @@ contract FalconNTT_Packed {
     /// @notice Hash of packed NTT output for cross-check with opcode implementation
     function nttForwardHash() external view returns (bytes32) {
         uint256[] memory r = fwd.nttForward(_testPoly());
-        // Pack 512 uint256 → 2048 bytes (8 uint32 per word, big-endian)
-        uint256 h;
+        return _hashPacked(r);
+    }
+    function nttInverseHash() external view returns (bytes32) {
+        uint256[] memory r = inv.nttInverse(_testPoly());
+        return _hashPacked(r);
+    }
+    function _hashPacked(uint256[] memory r) internal pure returns (bytes32 h) {
         assembly {
             let buf := mload(0x40)
             let src := add(r, 32)
@@ -105,6 +110,5 @@ contract FalconNTT_Packed {
             }
             h := keccak256(buf, 2048)
         }
-        return bytes32(h);
     }
 }

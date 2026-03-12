@@ -58,12 +58,16 @@ ok "geth built"
 # ── Compile Yul ──────────────────────────────────────────────────
 echo ""
 echo -e "${B}── Step 3 : Compile Yul ──${N}"
-YUL_FILE="$SCRIPT_DIR/solidity2/src/FalconNTT_Fwd_Opcode.yul"
-[ -f "$YUL_FILE" ] || die "Missing $YUL_FILE"
-SOLC_OUT=$(solc --strict-assembly --optimize "$YUL_FILE" 2>&1)
-BIN=$(echo "$SOLC_OUT" | sed -n '/Binary representation:/,/^$/{ /Binary/d; /^$/d; p; }' | tr -d '[:space:]')
-if [ -z "$BIN" ]; then echo "$SOLC_OUT"; die "solc failed"; fi
-echo "  Bytecode: $(( ${#BIN} / 2 )) bytes"
+declare -A YUL_BINS
+for yf in FalconNTT_Fwd_Opcode FalconNTT_Inv_Opcode; do
+    YUL_FILE="$SCRIPT_DIR/solidity2/src/${yf}.yul"
+    [ -f "$YUL_FILE" ] || die "Missing $YUL_FILE"
+    SOLC_OUT=$(solc --strict-assembly --optimize "$YUL_FILE" 2>&1)
+    BIN=$(echo "$SOLC_OUT" | sed -n '/Binary representation:/,/^$/{ /Binary/d; /^$/d; p; }' | tr -d '[:space:]')
+    if [ -z "$BIN" ]; then echo "$SOLC_OUT"; die "solc failed on $yf"; fi
+    echo "  $yf: $(( ${#BIN} / 2 )) bytes"
+    eval "${yf}_BIN=\$BIN"
+done
 ok "Yul compiled"
 
 # ── Start geth ───────────────────────────────────────────────────
@@ -87,48 +91,50 @@ ok "geth ready"
 # ── Deploy ────────────────────────────────────────────────────────
 echo ""
 echo -e "${B}── Step 5 : Deploy ──${N}"
-set +e
-DEPLOY=""
-DEPLOY_RC=1
-for _attempt in 1 2 3 4 5; do
-    DEPLOY=$(cast send --rpc-url "$RPC" --from "$ACCOUNT" --unlocked --create "0x$BIN" --json 2>&1)
-    DEPLOY_RC=$?
-    [ $DEPLOY_RC -eq 0 ] && break
-    sleep 2
-done
-set -e
-ADDR=""
-if [ $DEPLOY_RC -eq 0 ]; then
-    ADDR=$(echo "$DEPLOY" | python3 -c "
-import sys,json
-try:
-    d=json.load(sys.stdin)
-    print(d.get('contractAddress',''))
-except:
-    print('')
-" 2>/dev/null | tr -d '[:space:]')
-fi
-if [ -z "$ADDR" ]; then
-    echo "  cast exit code: $DEPLOY_RC"
-    echo "  cast output:"
-    echo "$DEPLOY" | head -10
-    die "Deploy failed"
-fi
-ok "Deployed → $ADDR"
+
+deploy_yul() {
+    local bin="$1"
+    set +e
+    local out=""
+    local rc=1
+    for _a in 1 2 3 4 5; do
+        out=$(cast send --rpc-url "$RPC" --from "$ACCOUNT" --unlocked --create "0x$bin" --json 2>&1)
+        rc=$?
+        [ $rc -eq 0 ] && break; sleep 2
+    done
+    set -e
+    echo "$out" | python3 -c "import sys,json;d=json.load(sys.stdin);print(d.get('contractAddress',''))" 2>/dev/null | tr -d '[:space:]'
+}
+
+ADDR_FWD=$(deploy_yul "$FalconNTT_Fwd_Opcode_BIN")
+[ -z "$ADDR_FWD" ] && die "Deploy Fwd failed"
+ok "Fwd → $ADDR_FWD"
+
+ADDR_INV=$(deploy_yul "$FalconNTT_Inv_Opcode_BIN")
+[ -z "$ADDR_INV" ] && die "Deploy Inv failed"
+ok "Inv → $ADDR_INV"
 sleep 1
 
 # ── Benchmark ────────────────────────────────────────────────────
 echo ""
 echo -e "${B}── Step 6 : Benchmark ──${N}"
-RAW=$(timeout 120 cast call --rpc-url "$RPC" --from "$ACCOUNT" "$ADDR" "0x7a1a4e46" 2>&1 || true)
-if echo "$RAW" | grep -qi "error\|revert\|crash"; then
-    fail "gasNttForward() failed"
-    echo "  $RAW" | head -5
-else
-    GAS=$(python3 -c "v='${RAW}'.strip();print(int(v,16) if v.startswith('0x') else int(v))" 2>/dev/null || echo "?")
-    echo ""
-    echo -e "  ${G}NTT Forward (opcode 0x4c): ${GAS} gas${N}"
-fi
+
+bench_opc() {
+    local raw=$(timeout 120 cast call --rpc-url "$RPC" --from "$ACCOUNT" "$1" "$2" 2>&1 || true)
+    if echo "$raw" | grep -qi "error\|revert\|crash"; then
+        echo "err"
+        echo "  $raw" | head -3 >&2
+    else
+        python3 -c "v='${raw}'.strip();print(int(v,16) if v.startswith('0x') else int(v))" 2>/dev/null || echo "?"
+    fi
+}
+
+G_FWD=$(bench_opc "$ADDR_FWD" "0x7a1a4e46")
+G_INV=$(bench_opc "$ADDR_INV" "0x8d1cc925")
+
+echo ""
+printf "  %-18s %12s\n" "NTT forward" "${G_FWD}"
+printf "  %-18s %12s\n" "NTT inverse" "${G_INV}"
 
 echo ""
 echo -e "${B}═══════════════════════════════════════════════════════${N}"
