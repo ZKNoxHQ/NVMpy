@@ -17,15 +17,15 @@ import (
 	"math/bits"
 	"unsafe"
 
-	"github.com/ethereum/go-ethereum/params"
 	"github.com/holiman/uint256"
 )
 
 // gasVecop: gas = VecopBaseGas + N*VecopPerElem
 func gasVecop(evm *EVM, contract *Contract, stack *Stack, mem *Memory, memExpansion uint64) (uint64, error) {
 	inLen := stack.Back(1).Uint64()
-	N := inLen / 8
-	return params.VecopBaseGas + N*params.VecopPerElem, nil
+	N := int(inLen / 8)
+	op := int(stack.Back(6).Uint64())
+	return VecopLookupGas(op, N), nil
 }
 
 // memoryVecop: upper bound = max(inOffset+inLen, outOffset+inLen)

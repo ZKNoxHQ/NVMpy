@@ -37,8 +37,11 @@ echo -e "${B}══════════════════════�
 # ── Step 1: Integrate precompile (0x20) ──────────────────────────
 echo ""
 echo -e "${B}── Step 1 : Integrate precompile (0x20) ──${N}"
+bash "$SCRIPT_DIR/gen_default_gas.sh"
+(cd "$GETH_DIR" && git checkout core/vm/gas_table.go 2>/dev/null) || true
 cp "$SCRIPT_DIR/precompile/contracts_vecop.go"    "$VMDIR/"
 cp "$SCRIPT_DIR/precompile/contracts_vecop_run.go" "$VMDIR/"
+cp "$SCRIPT_DIR/precompile/vecop_gas_table.go"           "$VMDIR/"
 CONTRACTS="$VMDIR/contracts.go"
 if ! grep -q 'vecOpPrecompile' "$CONTRACTS"; then
     for MAP in PrecompiledContractsOsaka PrecompiledContractsPrague PrecompiledContractsCancun; do

@@ -40,7 +40,10 @@ if [ -f "$SCRIPT_DIR/opcode/integrate_vecop.sh" ]; then
     info "Base integration done"
 fi
 # Install patched handler (WHERE + byte-swap)
+bash "$SCRIPT_DIR/gen_default_gas.sh"
+(cd "$GETH_DIR" && git checkout core/vm/gas_table.go 2>/dev/null) || true
 cp "$SCRIPT_DIR/precompile/instructions_vecop.go" "$VMDIR/"
+cp "$SCRIPT_DIR/precompile/vecop_gas_table.go"           "$VMDIR/"
 # Ensure single C kernel (no duplicates)
 rm -f "$VMDIR/precompile_fast.c" "$VMDIR/precompile_fast.h"
 [ -f "$VMDIR/vecop_avx2.c" ] || cp "$SCRIPT_DIR/precompile/precompile_fast.c" "$VMDIR/vecop_avx2.c"

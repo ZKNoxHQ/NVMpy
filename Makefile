@@ -1,11 +1,14 @@
 # =============================================================================
-# NVMpy Makefile — VECOP precompile + opcode for Falcon-512 NTT
+# NVMpy Makefile — VECOP precompile + opcode + SHAKE for Falcon-512 NTT
 #
 # Targets:
 #   make test_precompile  — build geth + precompile (0x20), run NTT tests
 #   make test_opcode      — build geth + opcode (0x4c), compile Yul NTT, bench
 #   make test_compare     — build both, compare gas side by side
 #   make bench            — kernel calibration benchmarks (Go/C/AVX2 × all sizes)
+#   make calibrate        — run benchmarks, generate vecop_gas_table.go
+#   make gasview          — display current gas table
+#   make shake            — build geth + SHAKE precompile (0x21), run tests
 #   make clean            — remove build artifacts
 #
 # Variables:
@@ -14,16 +17,19 @@
 
 GETH_DIR ?= $(HOME)/go-ethereum
 
-.PHONY: test_precompile test_opcode test_compare bench clean help
+.PHONY: test_precompile test_opcode test_compare bench calibrate gasview shake shake_bench clean help
 
 help:
 	@echo ""
-	@echo "  NVMpy — VECOP precompile + opcode for Falcon-512 NTT"
+	@echo "  NVMpy — VECOP precompile + opcode + SHAKE for Falcon-512 NTT"
 	@echo ""
 	@echo "  make test_precompile   Build geth with precompile (0x20), test NTT"
 	@echo "  make test_opcode       Build geth with opcode (0x4c), compile Yul, bench"
 	@echo "  make test_compare      Build both, compare gas side by side"
 	@echo "  make bench             Kernel calibration (ecrecover anchor, all ops × N)"
+	@echo "  make calibrate         Run benchmarks, generate calibrated vecop_gas_table.go"
+	@echo "  make gasview           Display current gas costs per op × N"
+	@echo "  make shake             Build geth with SHAKE precompile (0x21), test"
 	@echo "  make clean             Remove build artifacts"
 	@echo ""
 	@echo "  GETH_DIR=$(GETH_DIR)"
@@ -41,14 +47,26 @@ test_compare:
 bench:
 	@bash benchmark.sh $(GETH_DIR)
 
+calibrate:
+	@bash calibrate.sh $(GETH_DIR)
+
+gasview:
+	@bash gasview.sh
+
+shake:
+	@bash SHAKE/test_shake.sh $(GETH_DIR)
+
+shake_bench:
+	@$(MAKE) -C SHAKE bench
+
 clean:
 	@echo "Cleaning build artifacts..."
 	rm -rf solidity/out solidity/cache
+	rm -rf SHAKE/solidity/out SHAKE/solidity/cache
 	rm -f bench_results.txt
 	rm -f solidity2/out
-	@# Clean geth artifacts (optional, only if GETH_DIR exists)
 	@if [ -f "$(GETH_DIR)/core/vm/contracts_vecop.go" ]; then \
-		echo "  Removing VECOP files from $(GETH_DIR)/core/vm/"; \
+		echo "  Removing VECOP/SHAKE files from $(GETH_DIR)/core/vm/"; \
 		rm -f $(GETH_DIR)/core/vm/contracts_vecop.go; \
 		rm -f $(GETH_DIR)/core/vm/contracts_vecop_run.go; \
 		rm -f $(GETH_DIR)/core/vm/contracts_vecop_test.go; \
@@ -56,9 +74,12 @@ clean:
 		rm -f $(GETH_DIR)/core/vm/contracts_vecop_cbench_test.go; \
 		rm -f $(GETH_DIR)/core/vm/contracts_vecop_ckernel.go; \
 		rm -f $(GETH_DIR)/core/vm/instructions_vecop.go; \
+		rm -f $(GETH_DIR)/core/vm/vecop_gas_table.go; \
 		rm -f $(GETH_DIR)/core/vm/vecop_avx2.c; \
 		rm -f $(GETH_DIR)/core/vm/vecop_avx2.h; \
 		rm -f $(GETH_DIR)/core/vm/precompile_fast.c; \
 		rm -f $(GETH_DIR)/core/vm/precompile_fast.h; \
+		rm -f $(GETH_DIR)/core/vm/contracts_shake.go; \
+		rm -f $(GETH_DIR)/core/vm/contracts_shake_test.go; \
 	fi
 	@echo "Done."

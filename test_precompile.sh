@@ -37,8 +37,10 @@ echo -e "${B}══════════════════════�
 # ── Integrate precompile ─────────────────────────────────────────
 echo ""
 echo -e "${B}── Step 1 : Integrate precompile ──${N}"
+bash "$SCRIPT_DIR/gen_default_gas.sh"
 cp "$SCRIPT_DIR/precompile/contracts_vecop.go"    "$VMDIR/"
 cp "$SCRIPT_DIR/precompile/contracts_vecop_run.go" "$VMDIR/"
+cp "$SCRIPT_DIR/precompile/vecop_gas_table.go"           "$VMDIR/"
 CONTRACTS="$VMDIR/contracts.go"
 if ! grep -q 'vecOpPrecompile' "$CONTRACTS"; then
     for MAP in PrecompiledContractsOsaka PrecompiledContractsPrague PrecompiledContractsCancun; do
@@ -56,7 +58,29 @@ ok "Precompile integrated"
 # ── Build geth ───────────────────────────────────────────────────
 echo ""
 echo -e "${B}── Step 2 : Build geth ──${N}"
-cd "$GETH_DIR" && make geth 2>&1 | tail -3
+# Remove stale opcode/CGO files that conflict with precompile-only build
+rm -f "$VMDIR/instructions_vecop.go"
+rm -f "$VMDIR/vecop_avx2.c" "$VMDIR/vecop_avx2.h"
+rm -f "$VMDIR/precompile_fast.c" "$VMDIR/precompile_fast.h"
+rm -f "$VMDIR/contracts_vecop_ckernel.go"
+rm -f "$VMDIR/contracts_vecop_cbench_test.go"
+# Restore geth files that may have been patched by opcode integration
+cd "$GETH_DIR"
+git checkout core/vm/gas_table.go 2>/dev/null || true
+git checkout core/vm/jump_table.go 2>/dev/null || true
+git checkout core/vm/opcodes.go 2>/dev/null || true
+git checkout params/protocol_params.go 2>/dev/null || true
+cd "$GETH_DIR"
+set +e
+BUILD_OUT=$(make geth 2>&1)
+BUILD_RC=$?
+set -e
+echo "$BUILD_OUT" | tail -5
+if [ $BUILD_RC -ne 0 ]; then
+    echo "  Build errors:"
+    echo "$BUILD_OUT" | grep -E "^#|error|undefined|cannot" | head -20
+    die "geth build failed"
+fi
 GETH_BIN="$GETH_DIR/build/bin/geth"
 [ -x "$GETH_BIN" ] || die "geth not built"
 ok "geth built"

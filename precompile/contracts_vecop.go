@@ -10,17 +10,42 @@ type vecOpPrecompile struct{}
 func (v *vecOpPrecompile) Name() string { return "vecop" }
 
 func (v *vecOpPrecompile) RequiredGas(input []byte) uint64 {
-	const (
-		headerLen  = 160
-		baseGas    = 50
-		perElemGas = 1
-	)
+	const headerLen = 160
 	if len(input) <= headerLen {
-		return baseGas
+		return 50
 	}
 	totalLanes := uint64(len(input)-headerLen) / 4
-	N := totalLanes / 2
-	return baseGas + N*perElemGas
+	N := int(totalLanes / 2)
+	if N < 4 {
+		return 50
+	}
+
+	// Decode op from header byte [31] (last byte of first 32-byte word)
+	op := -1
+	if len(input) >= 32 {
+		flag := input[31]
+		switch flag {
+		case 0x2B: // '+'
+			op = 0
+		case 0x2D: // '-'
+			op = 1
+		case 0x2A: // '*'
+			op = 2
+		case 0x50: // 'P'
+			op = 4
+		case 0x57: // 'W'
+			op = 5
+		case 0x52: // 'R'
+			op = 6
+		default:
+			// Check for "dot-product"
+			if len(input) >= 32 && input[20] == 'd' {
+				op = 3
+			}
+		}
+	}
+
+	return VecopLookupGas(op, N)
 }
 
 const (
