@@ -50,35 +50,6 @@ object "FalconNTT_Inv_Opcode" {
                     // ── SUB → o2 at B+4096 ──
                     pop(verbatim_8i_1o(hex"4c", B, 2048, add(B, 4096), s, s, 1, 1, 12289))
 
-                    // ── MERGE [o1|o2] → mrgd at B+10240 ──
-                    let doWhere := 1
-                    let mask := 0
-                    switch s
-                    case 8 { doWhere := 0 }
-                    case 7 { mask := 0x00000000000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF }
-                    case 6 { mask := 0x0000000000000000FFFFFFFFFFFFFFFF0000000000000000FFFFFFFFFFFFFFFF }
-                    case 5 { mask := 0x00000000FFFFFFFF00000000FFFFFFFF00000000FFFFFFFF00000000FFFFFFFF }
-                    case 4 { mask := 0x0000FFFF0000FFFF0000FFFF0000FFFF0000FFFF0000FFFF0000FFFF0000FFFF }
-                    case 3 { mask := 0x00FF00FF00FF00FF00FF00FF00FF00FF00FF00FF00FF00FF00FF00FF00FF00FF }
-                    case 2 { mask := 0x0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F }
-                    case 1 { mask := 0x3333333333333333333333333333333333333333333333333333333333333333 }
-                    default { mask := 0x5555555555555555555555555555555555555555555555555555555555555555 }
-
-                    switch doWhere
-                    case 1 {
-                        // WHERE(o1|o2 @ B+2048, 4096) → mrgd @ B+10240
-                        pop(verbatim_8i_1o(hex"4c", add(B, 2048), 4096, add(B, 10240), 9, 9, 0, 5, mask))
-                    }
-                    default {
-                        // s=8: copy o1[0..31words] → mrgd[0..1023], o2[32..63words] → mrgd[1024..2047]
-                        for { let i := 0 } lt(i, 32) { i := add(i, 1) } {
-                            mstore(add(add(B, 10240), shl(5, i)), mload(add(add(B, 2048), shl(5, i))))
-                        }
-                        for { let i := 0 } lt(i, 32) { i := add(i, 1) } {
-                            mstore(add(add(B, 11264), shl(5, i)), mload(add(add(B, 5120), shl(5, i))))
-                        }
-                    }
-
                     // ── BUILD izext at B+8192 ──
                     switch s
                     case 0 {
@@ -234,6 +205,35 @@ object "FalconNTT_Inv_Opcode" {
                         pop(verbatim_8i_1o(hex"4c", add(B, 6144), 4096, add(B, 8192), 9, 9, 0, 6, rK))
                     }
 
+                    // ── MERGE [o1|o2] → mrgd at B+10240 ──
+                    let doWhere := 1
+                    let mask := 0
+                    switch s
+                    case 8 { doWhere := 0 }
+                    case 7 { mask := 0x00000000000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF }
+                    case 6 { mask := 0x0000000000000000FFFFFFFFFFFFFFFF0000000000000000FFFFFFFFFFFFFFFF }
+                    case 5 { mask := 0x00000000FFFFFFFF00000000FFFFFFFF00000000FFFFFFFF00000000FFFFFFFF }
+                    case 4 { mask := 0x0000FFFF0000FFFF0000FFFF0000FFFF0000FFFF0000FFFF0000FFFF0000FFFF }
+                    case 3 { mask := 0x00FF00FF00FF00FF00FF00FF00FF00FF00FF00FF00FF00FF00FF00FF00FF00FF }
+                    case 2 { mask := 0x0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F }
+                    case 1 { mask := 0x3333333333333333333333333333333333333333333333333333333333333333 }
+                    default { mask := 0x5555555555555555555555555555555555555555555555555555555555555555 }
+
+                    switch doWhere
+                    case 1 {
+                        // WHERE(o1|o2 @ B+2048, 4096) → mrgd @ B+10240
+                        pop(verbatim_8i_1o(hex"4c", add(B, 2048), 4096, add(B, 10240), 9, 9, 0, 5, mask))
+                    }
+                    default {
+                        // s=8: copy o1[0..31words] → mrgd[0..1023], o2[32..63words] → mrgd[1024..2047]
+                        for { let i := 0 } lt(i, 32) { i := add(i, 1) } {
+                            mstore(add(add(B, 10240), shl(5, i)), mload(add(add(B, 2048), shl(5, i))))
+                        }
+                        for { let i := 0 } lt(i, 32) { i := add(i, 1) } {
+                            mstore(add(add(B, 11264), shl(5, i)), mload(add(add(B, 5120), shl(5, i))))
+                        }
+                    }
+
                     // ── MUL: [izext|mrgd] @ B+8192 → data @ B+0 ──
                     pop(verbatim_8i_1o(hex"4c", add(B, 8192), 4096, B, 9, 9, 0, 2, 12289))
                 }
@@ -244,10 +244,8 @@ object "FalconNTT_Inv_Opcode" {
                     mstore(add(B, 6144), 0x00002fe900002fe9000000000000000000000000000000000000000000000000)
                     pop(verbatim_8i_1o(hex"4c", add(B, 6144), 4096, add(B, 8192), 9, 9, 0, 6, 2))
 
-                    // Copy data → mrgd (64 mstores)
-                    for { let i := 0 } lt(i, 64) { i := add(i, 1) } {
-                        mstore(add(add(B, 10240), shl(5, i)), mload(add(B, shl(5, i))))
-                    }
+                    // WHERE(mask=0) identity copy: data → mrgd
+                    pop(verbatim_8i_1o(hex"4c", B, 4096, add(B, 10240), 9, 9, 0, 5, 0))
 
                     // MUL [izext|mrgd] → data
                     pop(verbatim_8i_1o(hex"4c", add(B, 8192), 4096, B, 9, 9, 0, 2, 12289))

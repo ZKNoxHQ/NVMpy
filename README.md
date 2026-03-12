@@ -1,13 +1,11 @@
-# NVMpy — VECOP for Post-Quantum Ethereum
+# NVMpy — Numeric Vector Modular Processing (y)utility
 
-VECOP is an EVM extension providing hardware-accelerated modular vector arithmetic for post-quantum cryptography on-chain. Two implementations:
+NVMpy is an EVM extension providing hardware-accelerated modular vector arithmetic for post-quantum cryptography on-chain. Two implementations:
 
 - **Precompile** at address `0x20` — `staticcall`-based, pure Go kernel
 - **Opcode** `0x4c` — inline EVM instruction, C/AVX2 kernel via CGO
 
-Both implement the same 7-operation spec. The Falcon-512 NTT runs at **28K gas** (opcode) or **42K gas** (precompile), down from **427K gas** in pure Yul.
-
-**EIP-7885** — vectorized arithmetic for lattice-based signatures.
+Both implement the same 7-operation spec. The Falcon-512 NTT runs at **29K gas forward / 31K inverse** (opcode) or **42K / 45K** (precompile), down from **427K / 464K** in pure Yul — a **15× speedup**.
 
 ## Quick Start
 
@@ -27,7 +25,7 @@ make GETH_DIR=~/my-geth ...  # override geth path (default: ~/go-ethereum)
 |---|---|---|
 | `test_precompile` | Integrates precompile into geth, builds, deploys Solidity NTT contracts, runs 6 correctness tests (roundtrip, zero, linearity, range, identity, convolution), prints gas table | Go, Foundry (forge, cast) |
 | `test_opcode` | Integrates opcode into geth (CGO), compiles pure Yul NTT with `solc --strict-assembly`, deploys, benchmarks forward + inverse gas | Go, solc, cast |
-| `test_compare` | Integrates both, single geth build, deploys all contracts, runs precompile tests, cross-checks precompile vs opcode output hashes, side-by-side gas table | Go, Foundry, solc, cast |
+| `test_compare` | Integrates both, single geth build, deploys all contracts, runs precompile correctness tests, cross-checks precompile vs opcode output hashes (forward + inverse), side-by-side gas table | Go, Foundry, solc, cast |
 | `bench` | Runs Go benchmarks for all 7 ops × 9 sizes (N=4..1024) in 3 families: pure Go kernel, C/AVX2 kernel, full `Run()`. Calibrates against ecrecover (3000 gas). | Go |
 | `clean` | Removes `solidity/out`, `bench_results.txt`, and VECOP files from geth `core/vm/` | — |
 
@@ -52,7 +50,7 @@ NVMpy/
 │
 ├── opcode/                              ← opcode integration into geth
 │   ├── integrate_vecop.sh                  patches opcodes.go, jump_table.go, params
-│   ├── precompile_fast.c/h                 C kernel (same source)
+│   └── precompile_fast.c/h                 C kernel (same source)
 │
 ├── solidity/                            ← precompile NTT (Foundry, no via_ir)
 │   ├── foundry.toml
@@ -60,7 +58,7 @@ NVMpy/
 │       ├── FalconNTT_Fwd.sol               forward NTT (zero-copy, inline constants)
 │       ├── FalconNTT_Inv.sol               inverse NTT
 │       ├── FalconNTT_Packed.sol            test harness + hash cross-check
-│       ├── FalconNTT_Yul.sol               reference: pure Yul (393K gas)
+│       ├── FalconNTT_Yul.sol               reference: pure Yul (427K gas)
 │       ├── VecOpBench.sol                  per-op EVM gas benchmarks
 │       └── Chain8.sol, Chain8_Opcode.sol   chained staticcall benchmarks
 │
@@ -125,9 +123,47 @@ Operates directly on caller memory. No headers, no data copy.
 | Precompile | `50 + N` | 562 |
 | Opcode | `8 + N` | 520 |
 
+### Usage
+
+**Precompile** (Solidity inline assembly) — builds a 160-byte header in memory then `staticcall`:
+
+```solidity
+assembly ("memory-safe") {
+    // Header: op, modulus, inBit, outBit, outSide
+    mstore(B, 0x2a)           // MUL
+    mstore(add(B, 32), 12289) // modulus
+    mstore(add(B, 64), 9)     // inBit
+    mstore(add(B, 96), 9)     // outBit
+    mstore(add(B, 128), 0)    // outSide
+    // data is already at B+160
+    if iszero(staticcall(gas(), 0x20, B, 4256, add(B, 160), 2048)) {
+        revert(0,0)
+    }
+}
+```
+
+5 mstores + 1 staticcall per call. Data sits after the header (offset 160). Compiled with standard `forge build` (no `via_ir`).
+
+**Opcode** (pure Yul, `solc --strict-assembly`) — 8 values on the stack, one instruction:
+
+```yul
+pop(verbatim_8i_1o(hex"4c",
+    B,              // inOffset
+    4096,           // inLen
+    add(B, 4096),   // outOffset
+    9,              // inBit
+    9,              // outBit
+    0,              // outSide
+    2,              // op (MUL=2)
+    12289           // modulus
+))
+```
+
+No header, no mstore, no call frame. The opcode reads/writes EVM memory directly. Requires `solc --strict-assembly` (standalone Yul compiler) — `verbatim` is not available in Solidity inline assembly.
+
 ## Falcon-512 NTT
 
-### Per-layer flow (forward, 5 VECOP calls)
+### Per-layer flow (5 VECOP calls per layer)
 
 ```
 REPEAT(zetas, K)         → zext       // build twiddle factors
@@ -152,7 +188,7 @@ WHERE(o1|o2, mask_s)     → data       // merge back
 
 ### Cross-check (precompile vs opcode)
 
-Both compute `keccak256` of the packed NTT output on the same test polynomial `a[i] = (i×37+5) % 12289`. Hashes must match for both forward and inverse.
+Both implementations compute `keccak256` of the packed NTT output on the same test polynomial `a[i] = (i×37+5) % 12289`. Forward and inverse hashes must match.
 
 ## Gas Results
 
@@ -162,28 +198,28 @@ Both compute `keccak256` of the packed NTT output on the same test polynomial `a
 |---|---|---|---|---|
 | Pure Yul | 427,040 | 463,695 | 890,735 | 1.0× |
 | **Precompile (0x20)** | **42,032** | **44,790** | **86,822** | **10.3×** |
-| **Opcode (0x4c)** | **28,789** | **34,139** | **62,928** | **14.2×** |
+| **Opcode (0x4c)** | **28,789** | **30,697** | **59,486** | **15.0×** |
 
 ### Savings: precompile → opcode
 
-| | Forward | Inverse |
-|---|---|---|
-| Gas saved | 13,243 | 10,651 |
-| Reduction | -31% | -24% |
+| | Forward | Inverse | Roundtrip |
+|---|---|---|---|
+| Gas saved | 13,243 | 14,093 | 27,336 |
+| Reduction | -31% | -31% | -31% |
 
-Source: eliminated warm STATICCALL (100 gas × 45 calls), header mstore (160 bytes × 3 zones), call frame overhead. The opcode operates directly on EVM memory via `verbatim_8i_1o(0x4c, ...)` in pure Yul.
+Source: eliminated warm STATICCALL (100 gas × 45 calls), header mstore (160 bytes × 3 zones), call frame overhead. The opcode operates directly on EVM memory via `verbatim_8i_1o(0x4c, ...)` in pure Yul compiled with `solc --strict-assembly`.
 
 ### NTT Optimization History
 
 | Version | Forward | Inverse | Key change |
 |---|---|---|---|
-| Pure Yul | 393,715 | 473,422 | No precompile |
+| Pure Yul | 427,040 | 463,695 | No precompile |
 | Split-buffer | 221,878 | 229,270 | Separate even/odd buffers |
 | WHERE merge | 147,453 | ~160,000 | WHERE op replaces mstore loops |
 | Packed I/O + REPEAT | 71,100 | 82,587 | REPEAT op, packed uint32 |
 | Zero-copy + inline | 54,671 | 62,607 | No buffer copies, inline zetas |
-| REPEAT s≥1 + WHERE copy | 42,032 | 44,790 | REPEAT for all layers, WHERE identity |
-| **Opcode (0x4c)** | **28,789** | **34,139** | Inline opcode, no staticcall overhead |
+| Precompile final | 42,032 | 44,790 | REPEAT all layers, WHERE identity |
+| **Opcode final** | **28,789** | **30,697** | Inline opcode, WHERE identity scaling |
 
 Full kernel benchmarks: **[BENCHMARKS.md](BENCHMARKS.md)**
 
@@ -227,8 +263,8 @@ The precompile floor is ~22K (warm calls + EVM overhead). The opcode floor is ~5
 
 ## Authors
 
-ZKNOX — Renaud Dubois, Simon Masson, Yoon Hyoung Lee
+ZKNOX — Renaud Dubois, Simon Masson
 
 ## Status
 
-Research prototype for EIP-7885. Gas formula and ABI are provisional. Not audited.
+Research prototype. Gas formula and ABI are provisional. Not audited.
