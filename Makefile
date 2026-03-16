@@ -5,6 +5,7 @@
 #   make test_precompile  — build geth + precompile (0x20), run NTT tests
 #   make test_opcode      — build geth + opcode (0x4c), compile Yul NTT, bench
 #   make test_compare     — build both, compare gas side by side
+#   make test_reshapentt  — test reshape NTT algebraic properties
 #   make bench            — kernel calibration benchmarks (Go/C/AVX2 × all sizes)
 #   make calibrate        — run benchmarks, generate vecop_gas_table.go
 #   make gasview          — display current gas table
@@ -17,7 +18,7 @@
 
 GETH_DIR ?= $(HOME)/go-ethereum
 
-.PHONY: test_precompile test_opcode test_compare bench calibrate gasview shake shake_bench clean help
+.PHONY: test_precompile test_opcode test_compare test_reshapentt bench calibrate gasview shake shake_bench clean help
 
 help:
 	@echo ""
@@ -26,6 +27,7 @@ help:
 	@echo "  make test_precompile   Build geth with precompile (0x20), test NTT"
 	@echo "  make test_opcode       Build geth with opcode (0x4c), compile Yul, bench"
 	@echo "  make test_compare      Build both, compare gas side by side"
+	@echo "  make test_reshapentt   Test reshape NTT algebraic properties + gas"
 	@echo "  make bench             Kernel calibration (ecrecover anchor, all ops × N)"
 	@echo "  make calibrate         Run benchmarks, generate calibrated vecop_gas_table.go"
 	@echo "  make gasview           Display current gas costs per op × N"
@@ -43,6 +45,9 @@ test_opcode:
 
 test_compare:
 	@bash test_compare.sh $(GETH_DIR)
+
+test_reshapentt:
+	@bash test_reshapentt.sh $(GETH_DIR)
 
 bench:
 	@bash benchmark.sh $(GETH_DIR)

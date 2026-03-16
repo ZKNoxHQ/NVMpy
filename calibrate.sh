@@ -84,9 +84,9 @@ ec_ns = float("$EC_NS")
 gas_per_ns = 3000.0 / ec_ns
 kernel = "$KERNEL"
 
-ops = {"Add": 0, "Sub": 1, "Mul": 2, "Dot": 3, "Permute": 4, "Where": 5, "Rep": 6}
+ops = {"Add": 0, "Sub": 1, "Mul": 2, "Dot": 3, "Permute": 4, "Where": 5, "Reshape": 7, "Rep": 6}
 sizes = [4, 8, 16, 32, 64, 128, 256, 512, 1024]
-op_names = ["ADD", "SUB", "MUL", "DOT", "PERMUTE", "WHERE", "REPEAT"]
+op_names = ["ADD", "SUB", "MUL", "DOT", "PERMUTE", "WHERE", "REPEAT", "RESHAPE"]
 
 results = {}
 with open("$TMPDIR/bench.txt") as f:
@@ -107,7 +107,7 @@ for (op_name, size), ns_list in results.items():
             table.setdefault(idx, {})[size] = gas
             break
 
-for op in range(7):
+for op in range(8):
     table.setdefault(op, {})
     for s in sizes:
         if s not in table[op]:
@@ -119,7 +119,7 @@ print(f"\n  {'Op':<10}", end="")
 for s in sizes: print(f"  N={s:>4}", end="")
 print()
 print("  " + "-" * 90)
-for op in range(7):
+for op in range(8):
     print(f"  {op_names[op]:<10}", end="")
     for s in sizes: print(f"  {table[op].get(s, 0):>6}", end="")
     print()
@@ -132,9 +132,9 @@ go_src = f'''// vecop_gas_table.go — Calibrated gas costs for VECOP operations
 
 package vm
 
-var vecopGasPerOp = [7][10]uint64{{
+var vecopGasPerOp = [8][10]uint64{{
 '''
-for op in range(7):
+for op in range(8):
     vals = ", ".join(str(table[op].get(s, 50+s)) for s in sizes)
     go_src += f'\t{{{vals}}}, // {op_names[op]}\n'
 go_src += '''}
@@ -142,7 +142,7 @@ go_src += '''}
 var vecopGasCalibrated = true
 
 func VecopLookupGas(op int, N int) uint64 {
-	if op < 0 || op > 6 {
+	if op < 0 || op > 7 {
 		return 50 + uint64(N)
 	}
 	if N >= 4 && N <= 1024 {

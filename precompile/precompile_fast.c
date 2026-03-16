@@ -19,7 +19,7 @@
 #include <string.h>
 #include <stdlib.h>
 
-typedef enum { OP_ADD = 0, OP_SUB = 1, OP_MUL = 2, OP_DOT = 3, OP_PERMUTE = 4, OP_WHERE = 5, OP_REPEAT = 6 } vecop_t;
+typedef enum { OP_ADD = 0, OP_SUB = 1, OP_MUL = 2, OP_DOT = 3, OP_PERMUTE = 4, OP_WHERE = 5, OP_REPEAT = 6, OP_RESHAPE = 7 } vecop_t;
 
 /* -----------------------------------------------------------------------
  * Barrett precomputation: mu = floor(2^64 / m)
@@ -390,6 +390,30 @@ void vecop_precompile_avx2(
         if (K == 0 || K > (uint32_t)N) K = (uint32_t)N;
         for (size_t j = 0; j < N; j++) {
             C[j] = A[(j * K) / N];
+        }
+        goto do_scatter;
+    }
+
+    /* OP_RESHAPE: transpose reshape(K, N/K) → (N/K, K), flatten
+     * C[j] = A[(j % K) * (N/K) + (j / K)]
+     * K = modulus field; must divide N, K >= 2 */
+    if (op == OP_RESHAPE) {
+        uint32_t K = modulus;
+        if (K < 2 || K > (uint32_t)N || (N % K) != 0) K = (uint32_t)N;
+        uint32_t cols = (uint32_t)N / K;
+        /* AVX2 gather path for large N */
+        if (N >= 8 && cols >= 1) {
+            size_t j = 0;
+            /* Use scalar — the index pattern is irregular, gather would need
+             * vgatherdps with computed indices. For memcpy-bound workloads
+             * the scalar loop with L1-resident data is nearly as fast. */
+            for (; j < N; j++) {
+                C[j] = A[(j % K) * cols + (j / K)];
+            }
+        } else {
+            for (size_t j = 0; j < N; j++) {
+                C[j] = A[(j % K) * cols + (j / K)];
+            }
         }
         goto do_scatter;
     }

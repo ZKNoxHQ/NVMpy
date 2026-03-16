@@ -37,6 +37,8 @@ func (v *vecOpPrecompile) RequiredGas(input []byte) uint64 {
 			op = 5
 		case 0x52: // 'R'
 			op = 6
+		case 0x48: // 'H' (RESHAPE)
+			op = 7
 		default:
 			// Check for "dot-product"
 			if len(input) >= 32 && input[20] == 'd' {
@@ -56,6 +58,7 @@ const (
 	vecOpPermute = 4
 	vecOpWhere   = 5
 	vecOpRepeat  = 6
+	vecOpReshape = 7
 )
 
 func vecOpDecodeOp(flag []byte) (int, error) {
@@ -72,6 +75,8 @@ func vecOpDecodeOp(flag []byte) (int, error) {
 		return vecOpWhere, nil
 	case flag[31] == 'R':
 		return vecOpRepeat, nil
+	case flag[31] == 'H':
+		return vecOpReshape, nil
 	case vecOpIsDotProduct(flag):
 		return vecOpDot, nil
 	}
@@ -204,6 +209,15 @@ func vecOpKernelGo(in, out []uint32, N int, inBit, outBit, outSide uint32, op in
 		}
 		for j := 0; j < N; j++ {
 			C[j] = A[(j*K)/N]
+		}
+	case vecOpReshape:
+		K := int(mod)
+		if K < 2 || K > N || N%K != 0 {
+			K = N // identity
+		}
+		cols := N / K
+		for j := 0; j < N; j++ {
+			C[j] = A[(j%K)*cols+(j/K)]
 		}
 	case vecOpPermute:
 		for j := 0; j < N; j++ {

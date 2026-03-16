@@ -1,6 +1,7 @@
 package vm
 
 /*
+#cgo CFLAGS: -mavx2 -O3
 #include "precompile_fast.h"
 */
 import "C"

@@ -16,7 +16,7 @@ cat > "$OUT" << 'GOEOF'
 
 package vm
 
-var vecopGasPerOp = [7][10]uint64{
+var vecopGasPerOp = [8][10]uint64{
 	{54, 58, 66, 82, 114, 178, 306, 562, 1074}, // ADD
 	{54, 58, 66, 82, 114, 178, 306, 562, 1074}, // SUB
 	{54, 58, 66, 82, 114, 178, 306, 562, 1074}, // MUL
@@ -24,12 +24,13 @@ var vecopGasPerOp = [7][10]uint64{
 	{54, 58, 66, 82, 114, 178, 306, 562, 1074}, // PERMUTE
 	{54, 58, 66, 82, 114, 178, 306, 562, 1074}, // WHERE
 	{54, 58, 66, 82, 114, 178, 306, 562, 1074}, // REPEAT
+	{54, 58, 66, 82, 114, 178, 306, 562, 1074}, // RESHAPE
 }
 
 var vecopGasCalibrated = false
 
 func VecopLookupGas(op int, N int) uint64 {
-	if op < 0 || op > 6 {
+	if op < 0 || op > 7 {
 		return 50 + uint64(N)
 	}
 	if N >= 4 && N <= 1024 {

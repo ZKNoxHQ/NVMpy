@@ -98,3 +98,15 @@ func BenchmarkCKernelRepeat(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkCKernelReshape(b *testing.B) {
+	for _, n := range benchSizes {
+		k := 4
+		if k > n {
+			k = 2
+		}
+		b.Run(fmt.Sprintf("N=%d", n), func(b *testing.B) {
+			cBench(b, vecOpReshape, uint32(k), n)
+		})
+	}
+}

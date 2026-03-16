@@ -11,7 +11,8 @@ typedef enum {
     OP_DOT     = 3,
     OP_PERMUTE = 4,
     OP_WHERE   = 5,
-    OP_REPEAT  = 6
+    OP_REPEAT  = 6,
+    OP_RESHAPE = 7
 } vecop_t;
 
 void vecop_precompile_avx2(

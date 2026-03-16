@@ -590,3 +590,73 @@ func TestVecOpRepeatNTTPattern(t *testing.T) {
 		assertEq(t, "ntt_zeta", r[j], 1479)
 	}
 }
+
+// ═══════════════════════════════════════════════════════════════════════
+//  RESHAPE: transpose reshape(K, N/K) → flatten
+// ═══════════════════════════════════════════════════════════════════════
+
+func TestVecOpReshapeK2(t *testing.T) {
+	// N=8, K=2: reshape(2,4).T.flatten()
+	// [a,b,c,d, e,f,g,h] → [[a,b,c,d],[e,f,g,h]] → T → [a,e,b,f,c,g,d,h]
+	lanes := []uint32{10, 20, 30, 40, 50, 60, 70, 80, 0, 0, 0, 0, 0, 0, 0, 0}
+	r := runPC(t, buildVecOpInput("H", 2, 3, 3, 0, lanes))
+	expect := []uint32{10, 50, 20, 60, 30, 70, 40, 80}
+	for i, e := range expect {
+		assertEq(t, "reshape_k2", r[i], e)
+	}
+}
+
+func TestVecOpReshapeK4(t *testing.T) {
+	// N=8, K=4: reshape(4,2).T.flatten()
+	// [a,b,c,d,e,f,g,h] → [[a,b],[c,d],[e,f],[g,h]] → T → [a,c,e,g,b,d,f,h]
+	lanes := []uint32{10, 20, 30, 40, 50, 60, 70, 80, 0, 0, 0, 0, 0, 0, 0, 0}
+	r := runPC(t, buildVecOpInput("H", 4, 3, 3, 0, lanes))
+	expect := []uint32{10, 30, 50, 70, 20, 40, 60, 80}
+	for i, e := range expect {
+		assertEq(t, "reshape_k4", r[i], e)
+	}
+}
+
+func TestVecOpReshapeIdentity(t *testing.T) {
+	// K=1 → invalid, falls back to K=N (identity)
+	lanes := []uint32{1, 2, 3, 4, 0, 0, 0, 0}
+	r := runPC(t, buildVecOpInput("H", 1, 2, 2, 0, lanes))
+	for i := 0; i < 4; i++ {
+		assertEq(t, "reshape_id", r[i], uint32(i+1))
+	}
+}
+
+func TestVecOpReshapeRoundtrip(t *testing.T) {
+	// reshape(K, N/K).T then reshape(N/K, K).T = identity
+	N := 16
+	K := uint32(4)
+	lanes := make([]uint32, 2*N)
+	for i := 0; i < N; i++ {
+		lanes[i] = uint32(i + 1)
+	}
+	// First reshape: K=4
+	r1 := runPC(t, buildVecOpInput("H", K, 4, 4, 0, lanes))
+	// Second reshape: K=N/K=4 → back to original
+	lanes2 := make([]uint32, 2*N)
+	copy(lanes2[:N], r1[:N])
+	r2 := runPC(t, buildVecOpInput("H", uint32(N)/K, 4, 4, 0, lanes2))
+	for i := 0; i < N; i++ {
+		assertEq(t, "reshape_rt", r2[i], uint32(i+1))
+	}
+}
+
+func TestVecOpReshapeLargeN(t *testing.T) {
+	// N=512, K=8: reshape(8, 64).T.flatten()
+	N := 512
+	K := uint32(8)
+	lanes := make([]uint32, 2*N)
+	for i := 0; i < N; i++ {
+		lanes[i] = uint32(i)
+	}
+	r := runPC(t, buildVecOpInput("H", K, 9, 9, 0, lanes))
+	cols := N / int(K) // 64
+	for j := 0; j < N; j++ {
+		expect := uint32((j%int(K))*cols + j/int(K))
+		assertEq(t, "reshape_512", r[j], expect)
+	}
+}

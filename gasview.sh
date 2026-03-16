@@ -40,7 +40,7 @@ python3 << PYEOF
 import re
 
 sizes = [4, 8, 16, 32, 64, 128, 256, 512, 1024]
-op_names = ["ADD", "SUB", "MUL", "DOT", "PERMUTE", "WHERE", "REPEAT"]
+op_names = ["ADD", "SUB", "MUL", "DOT", "PERMUTE", "WHERE", "REPEAT", "RESHAPE"]
 
 with open("$TABLE") as f:
     src = f.read()
@@ -57,7 +57,7 @@ for s in sizes:
 print()
 print("  " + "-" * 90)
 
-for i, row in enumerate(rows[:7]):
+for i, row in enumerate(rows[:8]):
     vals = [int(v.strip()) for v in row.split(',') if v.strip()]
     print(f"  {op_names[i]:<10}", end="")
     for j, s in enumerate(sizes):
@@ -70,7 +70,7 @@ for i, row in enumerate(rows[:7]):
 # Show extrapolation example
 print()
 print("  Extrapolation for N > 1024:")
-for i, row in enumerate(rows[:7]):
+for i, row in enumerate(rows[:8]):
     vals = [int(v.strip()) for v in row.split(',') if v.strip()]
     if len(vals) >= 9:
         g1024 = vals[8]

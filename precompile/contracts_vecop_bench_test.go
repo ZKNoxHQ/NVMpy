@@ -201,6 +201,21 @@ func BenchmarkGoKernelRepeat(b *testing.B) {
 	}
 }
 
+func BenchmarkGoKernelReshape(b *testing.B) {
+	for _, n := range benchSizes {
+		k := 4
+		if k > n {
+			k = 2
+		}
+		in, out, bit := benchPrepareKernel(n)
+		b.Run(fmt.Sprintf("N=%d", n), func(b *testing.B) {
+			for i := 0; i < b.N; i++ {
+				vecOpKernelGo(in, out, n, bit, bit, 0, vecOpReshape, uint32(k))
+			}
+		})
+	}
+}
+
 // ═══════════════════════════════════════════════════════════════════════
 //  Full precompile Run() benchmarks (includes parsing + BE encode/decode)
 // ═══════════════════════════════════════════════════════════════════════

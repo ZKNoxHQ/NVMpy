@@ -51,9 +51,10 @@ func memoryVecop(stack *Stack) (uint64, bool) {
 // Pops (8 items, top → bottom):
 //   inOffset, inLen, outOffset, inIndexBit, outIndexBit, outSide, op, modulus
 //
-// op: 0=ADD 1=SUB 2=MUL 3=DOT 4=PERMUTE 5=WHERE 6=REPEAT
+// op: 0=ADD 1=SUB 2=MUL 3=DOT 4=PERMUTE 5=WHERE 6=REPEAT 7=RESHAPE
 // For WHERE: modulus is a 32-byte mask (full uint256).
 // For REPEAT: modulus is K (repeat factor, uint32).
+// For RESHAPE: modulus is K (rows), transpose reshape(K, N/K).
 //
 // Pushes: 0 on success, 1 on invalid input.
 func opVecop(pc *uint64, evm *EVM, scope *ScopeContext) ([]byte, error) {
