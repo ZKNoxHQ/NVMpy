@@ -5,7 +5,7 @@ NVMpy is an EVM extension providing hardware-accelerated modular vector arithmet
 - **Precompile** at address `0x20` — `staticcall`-based, pure Go kernel
 - **Opcode** `0x4c` — inline EVM instruction, C/AVX2 kernel via CGO
 
-Both implement the same 7-operation spec. The Falcon-512 NTT runs at **29K gas forward / 31K inverse** (opcode) or **42K / 45K** (precompile), down from **427K / 464K** in pure Yul — a **15× speedup**.
+Both implement the same 8-operation spec (ADD, SUB, MUL, DOT, PERMUTE, WHERE, REPEAT, RESHAPE). The Falcon-512 NTT runs at **9.3K gas forward / 9.8K inverse** (opcode, calibrated) or **19K / 21K** (precompile), down from **427K / 464K** in pure Yul — a **47× speedup**.
 
 ## Quick Start
 
@@ -14,6 +14,7 @@ make help                    # show all targets
 make test_precompile         # build geth + precompile, run NTT tests + gas
 make test_opcode             # build geth + opcode, compile Yul NTT, bench
 make test_compare            # build both, cross-check outputs, compare gas
+make test_reshapentt         # test reshape NTT algebraic properties + gas
 make calibrate               # benchmark kernel, generate calibrated gas costs
 make gasview                 # display current gas table
 make shake                   # build geth + SHAKE-256 precompile (0x21), test
@@ -27,12 +28,13 @@ make GETH_DIR=~/my-geth ...  # override geth path (default: ~/go-ethereum)
 | Target | What it does |
 |---|---|
 | `test_precompile` | Integrates precompile into geth, builds, deploys Solidity NTT contracts, runs 6 correctness tests, prints gas. Generates default gas table if absent. |
-| `test_opcode` | Integrates opcode into geth (CGO), compiles pure Yul NTT with `solc --strict-assembly`, deploys, benchmarks forward + inverse gas. |
-| `test_compare` | Integrates both, single geth build, deploys all contracts, runs precompile correctness tests, cross-checks precompile vs opcode output hashes, side-by-side gas table. |
-| `calibrate` | Benchmarks C/AVX2 kernel for all 7 ops × 9 sizes (N=4..1024), calibrates against ecrecover (3000 gas), generates `vecop_gas_table.go`. See [Gas Calibration](#gas-calibration). |
+| `test_opcode` | Integrates opcode into geth (CGO), compiles pure Yul NTT with `solc --strict-assembly --evm-version cancun`, deploys, benchmarks forward + inverse gas. |
+| `test_compare` | Integrates both, single geth build, deploys all contracts, runs precompile correctness tests, cross-checks precompile vs opcode output hashes (same ABI), side-by-side gas table. |
+| `test_reshapentt` | Tests reshape NTT algebraic properties (roundtrip, zero, linearity, convolution, range, identity) + gas benchmarks. |
+| `calibrate` | Benchmarks C/AVX2 kernel for all 8 ops × 9 sizes (N=4..1024), calibrates against ecrecover (3000 gas), generates `vecop_gas_table.go`. See [Gas Calibration](#gas-calibration). |
 | `gasview` | Displays the current gas cost table (calibrated or default). |
 | `shake` | Integrates SHAKE-256 precompile at `0x21`, builds geth, runs NIST FIPS 202 vector tests on-chain, benchmarks. |
-| `bench` | Runs Go benchmarks for all 7 ops × 9 sizes in 3 families: pure Go, C/AVX2, full `Run()`. |
+| `bench` | Runs Go benchmarks for all 8 ops × 9 sizes in 3 families: pure Go, C/AVX2, full `Run()`. |
 | `clean` | Removes build artifacts and VECOP/SHAKE files from geth. |
 
 ## Gas Calibration
@@ -53,20 +55,6 @@ For N > 1024, gas is linearly extrapolated from the N=1024 measurement: `gas(N) 
 
 Once generated, `vecop_gas_table.go` is preserved across `make test_precompile` and `make test_compare` runs — only `make calibrate` overwrites it. To reset to defaults, delete the file and run any test target.
 
-`make gasview` shows the current state:
-
-```
-  Status: CALIBRATED
-  Kernel: C/AVX2 | ecrecover: 54743 ns = 3000 gas | 1 gas = 18.25 ns
-
-  Op          N=   4  N=   8  N=  16  N=  32  N=  64  N= 128  N= 256  N= 512  N=1024
-  ------------------------------------------------------------------------------------------
-  ADD             20      20      21      22      24      29      37      58      92
-  SUB             19      20      20      21      23      30      38      59      93
-  MUL             20      20      21      22      24      29      37      58      92
-  ...
-```
-
 ## Repository Structure
 
 ```
@@ -82,14 +70,14 @@ NVMpy/
 │   ├── eip-nvmpy.md                    ← VECOP precompile EIP draft
 │   └── eip-shake256.md                 ← SHAKE-256 precompile EIP draft
 │
-├── precompile/                          ← Go/C kernel (shared)
-│   ├── contracts_vecop.go                  7 ops, pure Go, RequiredGas reads gas table
+├── precompile/                          ← Go/C kernel (shared by precompile + opcode)
+│   ├── contracts_vecop.go                  8 ops, pure Go, RequiredGas reads gas table
 │   ├── contracts_vecop_run.go              build-tag dispatch
 │   ├── contracts_vecop_ckernel.go          CGO bridge to C/AVX2
 │   ├── instructions_vecop.go               opcode handler, gasVecop reads gas table
 │   ├── precompile_fast.c                   AVX2 kernel (Barrett reduction)
 │   ├── precompile_fast.h                   C header
-│   ├── contracts_vecop_test.go             36 Go unit tests
+│   ├── contracts_vecop_test.go             41 Go unit tests (incl. RESHAPE)
 │   ├── contracts_vecop_bench_test.go       Go kernel benchmarks
 │   └── contracts_vecop_cbench_test.go      C/AVX2 kernel benchmarks
 │   └── (vecop_gas_table.go)                generated by calibrate or test scripts
@@ -98,20 +86,21 @@ NVMpy/
 │   ├── integrate_vecop.sh                  patches opcodes.go, jump_table.go, params
 │   └── precompile_fast.c/h                 C kernel (same source)
 │
-├── solidity/                            ← precompile NTT (Foundry, no via_ir)
+├── solidity/                            ← precompile NTT (Foundry, evm_version=cancun)
 │   ├── foundry.toml
 │   └── src/
-│       ├── FalconNTT_Fwd.sol               forward NTT (zero-copy, inline constants)
-│       ├── FalconNTT_Inv.sol               inverse NTT
+│       ├── FalconNTT_Fwd.sol               forward NTT, unified TWIDDLES constant, mcopy
+│       ├── FalconNTT_Inv.sol               inverse NTT, unified INV_TWIDDLES constant
 │       ├── FalconNTT_Packed.sol            test harness + hash cross-check
 │       ├── FalconNTT_Yul.sol               reference: pure Yul (427K gas)
+│       ├── NTT_Reshape_Tests.sol           algebraic property tests
 │       ├── VecOpBench.sol                  per-op EVM gas benchmarks
 │       └── Chain8.sol, Chain8_Opcode.sol   chained staticcall benchmarks
 │
 ├── solidity2/                           ← opcode NTT (pure Yul, solc --strict-assembly)
 │   └── src/
-│       ├── FalconNTT_Fwd_Opcode.yul       forward NTT via verbatim 0x4c
-│       └── FalconNTT_Inv_Opcode.yul       inverse NTT via verbatim 0x4c
+│       ├── FalconNTT_Fwd_Opcode.yul       forward NTT via verbatim 0x4c, real ABI
+│       └── FalconNTT_Inv_Opcode.yul       inverse NTT via verbatim 0x4c, real ABI
 │
 ├── SHAKE/                               ← SHAKE-256 precompile (0x21)
 │   ├── contracts_shake.go                  Go precompile (uses x/crypto/sha3)
@@ -124,6 +113,7 @@ NVMpy/
 ├── test_precompile.sh
 ├── test_opcode.sh
 ├── test_compare.sh
+├── test_reshapentt.sh
 └── benchmark.sh
 ```
 
@@ -138,11 +128,13 @@ NVMpy/
 | Offset | Size | Field | Description |
 |---|---|---|---|
 | 0 | 32 | opFlag | Operation selector (see below) |
-| 32 | 32 | modulus | Mod value. WHERE: raw 32-byte mask. REPEAT: K. |
+| 32 | 32 | modulus | Mod value. WHERE: raw 32-byte mask. REPEAT/RESHAPE: K. |
 | 64 | 32 | inIndexBit | Bit position for input gather |
 | 96 | 32 | outIndexBit | Bit position for output scatter |
 | 128 | 32 | outSide | Which side to write result (0 or 1) |
 | 160 | 4×2N | lanes | `A[0..N-1]` then `B[0..N-1]`, big-endian uint32 |
+
+The precompile receives a **copy** of the data via `staticcall`. It cannot access caller memory directly — this is a fundamental EVM isolation constraint that requires building a contiguous input buffer (header + data) for each call.
 
 ### Stack ABI (opcode)
 
@@ -152,9 +144,9 @@ Pops 8, pushes 1 (status: 0=ok, 1=error):
 inOffset | inLen | outOffset | inBit | outBit | outSide | op | modulus
 ```
 
-Operates directly on caller memory. No headers, no data copy.
+Operates directly on caller memory. No headers, no data copy. This eliminates the `staticcall` overhead (100 gas warm) and header construction (5 mstores × 45 calls) that dominates precompile cost.
 
-### Operations (7 total)
+### Operations (8 total)
 
 | Op | Flag | Code | Semantics |
 |---|---|---|---|
@@ -164,11 +156,14 @@ Operates directly on caller memory. No headers, no data copy.
 | DOT | `"dot-product"` | 3 | `C[0] = Σ A[j]*B[j] % mod` |
 | PERMUTE | `P` (0x50) | 4 | `C[j] = B[A[j]]`, OOB→0 |
 | WHERE | `W` (0x57) | 5 | `C[j] = mask_bit_j ? B[j] : A[j]` |
-| REPEAT | `R` (0x52) | 6 | `C[j] = A[(j*K)/N]` |
+| REPEAT | `R` (0x52) | 6 | `C[j] = A[(j*K)/N]` (stretch) |
+| RESHAPE | `H` (0x48) | 7 | `C[j] = A[(j%K)*(N/K) + (j/K)]` (transpose) |
+
+REPEAT produces a **stretch** pattern: each of K values repeated N/K times consecutively. RESHAPE produces a **tile** pattern: K values cycled N/K times. These correspond to `numpy.repeat` and `numpy.tile` respectively. In the NTT butterfly, REPEAT builds twiddle factors by stretching K compact values to N positions.
 
 ### Gather/Scatter
 
-`inIndexBit` selects which bit of the lane index determines A vs B side: `(i >> b) & 1 == 0` → A, else → B. This maps directly to NTT layers without external permutations.
+`inIndexBit` selects which bit of the lane index determines A vs B side: `(i >> b) & 1 == 0` → A, else → B. This maps directly to NTT butterfly layers without external permutations — equivalent to `numpy.reshape(rows, cols)[:, :half]` as a zero-cost view.
 
 ### Gas
 
@@ -180,51 +175,40 @@ Gas is determined by a per-operation, per-size lookup table (`vecop_gas_table.go
 
 ```solidity
 assembly ("memory-safe") {
-    // Header: op, modulus, inBit, outBit, outSide
     mstore(B, 0x2a)           // MUL
     mstore(add(B, 32), 12289) // modulus
     mstore(add(B, 64), 9)     // inBit
     mstore(add(B, 96), 9)     // outBit
     mstore(add(B, 128), 0)    // outSide
-    // data is already at B+160
-    if iszero(staticcall(gas(), 0x20, B, 4256, add(B, 160), 2048)) {
-        revert(0,0)
-    }
+    if iszero(staticcall(gas(), 0x20, B, 4256, add(B, 160), 2048)) { revert(0,0) }
 }
 ```
 
-5 mstores + 1 staticcall per call. Data sits after the header (offset 160). Compiled with standard `forge build` (no `via_ir`).
+Twiddle factors are stored in a single `bytes constant TWIDDLES` (4128 bytes for all 9 layers) and loaded per-layer via `mcopy` (Cancun EIP-5656). This replaces the previous approach of per-layer inline mstore constants.
 
-**Opcode** (pure Yul, `solc --strict-assembly`) — 8 values on the stack, one instruction:
+**Opcode** (pure Yul, `solc --strict-assembly --evm-version cancun`) — 8 values on the stack, one instruction:
 
 ```yul
 pop(verbatim_8i_1o(hex"4c",
-    B,              // inOffset
-    4096,           // inLen
-    add(B, 4096),   // outOffset
-    9,              // inBit
-    9,              // outBit
-    0,              // outSide
-    2,              // op (MUL=2)
-    12289           // modulus
+    B, 4096, add(B, 4096), 9, 9, 0, 2, 12289
 ))
 ```
 
-No header, no mstore, no call frame. The opcode reads/writes EVM memory directly. Requires `solc --strict-assembly` (standalone Yul compiler) — `verbatim` is not available in Solidity inline assembly.
+No header, no mstore, no call frame. Twiddle factors are stored in a Yul `data` block and loaded per-layer via `datacopy` — reading directly from deployed bytecode. The opcode contracts expose a real Solidity ABI (`nttForward(uint256[])`, `nttInverse(uint256[])`) for cross-checking with the precompile.
 
 ## Falcon-512 NTT
 
-### Per-layer flow (5 VECOP calls per layer)
+### Cooley-Tukey butterfly (5 VECOP calls per layer)
 
 ```
-REPEAT(zetas, K)         → zext       // build twiddle factors
+REPEAT(zetas, K)         → zext       // build twiddle factors (stretch K→N)
 MUL(data × zext)         → prod       // pointwise multiply
-ADD(prod, inBit=s)       → o1         // upper half, outSide=0
-SUB(prod, inBit=s)       → o2         // lower half, outSide=1
+ADD(prod, inBit=s)       → o1         // butterfly sum, outSide=0
+SUB(prod, inBit=s)       → o2         // butterfly diff, outSide=1
 WHERE(o1|o2, mask_s)     → data       // merge back
 ```
 
-9 layers × 5 calls + special cases = 45 precompile calls or ~40 opcode calls.
+9 layers. For s=0 (layer 8, K=512), `mcopy`/`datacopy` loads twiddle data directly — no REPEAT needed. For s=1..8, compact twiddle data (K=2..256) is loaded then expanded via REPEAT.
 
 ### Correctness tests (precompile)
 
@@ -239,26 +223,26 @@ WHERE(o1|o2, mask_s)     → data       // merge back
 
 ### Cross-check (precompile vs opcode)
 
-Both implementations compute `keccak256` of the packed NTT output on the same test polynomial `a[i] = (i×37+5) % 12289`. Forward and inverse hashes must match.
+Both implementations expose the same Solidity ABI. `make test_compare` deploys both, calls `nttForwardHash()` and `nttInverseHash()` on both, and verifies the keccak256 hashes match on the test polynomial `a[i] = (i×37+5) % 12289`.
 
 ## Gas Results
 
-**CPU**: i7-1370P, default gas table (50+N, uncalibrated)
+**CPU**: i7-1370P, calibrated gas table (AVX2, anchored to ecrecover)
 
 | Implementation | Forward | Inverse | Roundtrip | vs Pure Yul |
 |---|---|---|---|---|
-| Pure Yul | 427,040 | 463,695 | 890,735 | 1.0× |
-| **Precompile (0x20)** | **42,032** | **44,790** | **86,822** | **10.3×** |
-| **Opcode (0x4c)** | **28,789** | **30,697** | **59,486** | **15.0×** |
+| Pure Yul (reference) | 427,040 | 463,695 | 890,735 | 1.0× |
+| **Precompile (0x20)** | **19,275** | **20,691** | **39,966** | **22.3×** |
+| **Opcode (0x4c)** | **9,302** | **9,773** | **19,075** | **46.7×** |
 
 ### Savings: precompile → opcode
 
 | | Forward | Inverse | Roundtrip |
 |---|---|---|---|
-| Gas saved | 13,243 | 14,093 | 27,336 |
-| Reduction | -31% | -31% | -31% |
+| Gas saved | 9,973 | 10,918 | 20,891 |
+| Reduction | -52% | -53% | -52% |
 
-Source: eliminated warm STATICCALL (100 gas × 45 calls), header mstore (160 bytes × 3 zones), call frame overhead. The opcode operates directly on EVM memory via `verbatim_8i_1o(0x4c, ...)` in pure Yul compiled with `solc --strict-assembly`.
+The opcode advantage comes from eliminating per-call overhead: no `staticcall` frame (100 gas × ~47 calls), no 160-byte header construction, and no input data copy.
 
 ### NTT Optimization History
 
@@ -269,47 +253,19 @@ Source: eliminated warm STATICCALL (100 gas × 45 calls), header mstore (160 byt
 | WHERE merge | 147,453 | ~160,000 | WHERE op replaces mstore loops |
 | Packed I/O + REPEAT | 71,100 | 82,587 | REPEAT op, packed uint32 |
 | Zero-copy + inline | 54,671 | 62,607 | No buffer copies, inline zetas |
-| Precompile final | 42,032 | 44,790 | REPEAT all layers, WHERE identity |
-| **Opcode final** | **28,789** | **30,697** | Inline opcode, WHERE identity scaling |
+| Precompile (default gas) | 42,032 | 44,790 | REPEAT all layers, WHERE identity |
+| Opcode (default gas) | 28,789 | 30,697 | Inline opcode, no staticcall |
+| Calibrated gas | 24,903 | 26,254 | AVX2-anchored gas costs |
+| **Precompile + mcopy** | **19,275** | **20,691** | Unified constant, mcopy per layer |
+| **Opcode + datacopy** | **9,302** | **9,773** | Data block, datacopy, real ABI |
 
 Full kernel benchmarks: **[BENCHMARKS.md](BENCHMARKS.md)**
-
-## Gas Analysis
-
-### Forward NTT cost breakdown — Precompile (42,032 gas)
-
-| Component | Gas | % |
-|---|---|---|
-| RequiredGas (50+N) × 45 calls | 20,170 | 48% |
-| Warm STATICCALL (100) × 45 | 4,500 | 11% |
-| Header mstore + memory | 2,700 | 6% |
-| EVM overhead (inline constants, masks, loops) | 14,662 | 35% |
-
-### Forward NTT cost breakdown — Opcode (28,789 gas)
-
-| Component | Gas | % |
-|---|---|---|
-| gasVecop (8+N) × ~40 calls | ~13,000 | 45% |
-| EVM mstore (inline zetas, masks) | ~14,000 | 49% |
-| Merge copy s=8 (64 mstores) | ~1,800 | 6% |
-
-### Remaining optimizations
-
-| Optimization | Precompile | Opcode | Requires |
-|---|---|---|---|
-| Calibrate gas to AVX2 cost | -16,300 | -12,800 | `make calibrate` |
-| Dispatch precompile Run() → AVX2 | required | already done | Build tag `vecop_avx2` |
-| ADDSUB fused op | -4,700 | -4,700 | New op in spec |
-| WHERE 512-bit tiling | -1,500 | -1,500 | Kernel change |
-| **Estimated floor** | **~24,000** | **~5,000** | |
-
-The precompile floor is ~22K (warm calls + EVM overhead). The opcode floor is ~5K (EVM mstore for zeta constants only).
 
 ## Prerequisites
 
 - Go 1.22+
 - [Foundry](https://book.getfoundry.sh/getting-started/installation) (forge, cast) — for precompile path
-- [solc](https://docs.soliditylang.org/en/latest/installing-solidity.html) 0.8.26+ — for opcode path (`--strict-assembly`)
+- [solc](https://docs.soliditylang.org/en/latest/installing-solidity.html) 0.8.26+ — for opcode path (`--strict-assembly --evm-version cancun`)
 - Geth source tree
 
 ## Authors
