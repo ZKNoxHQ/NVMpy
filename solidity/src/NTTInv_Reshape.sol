@@ -98,17 +98,13 @@ contract NTTInv_Reshape {
 
                 // ════════════════════════════════════════════════
                 //  BUILD izext at B+8672 from INV_TWIDDLES
+                //  Copy twiddle data to B+4416 (REPEAT input area)
                 // ════════════════════════════════════════════════
                 let tw_off   := and(shr(shl(4, s), 0x10000fe00fc00f800f000e000c0008000000), 0xffff)
                 let tw_words := and(shr(shl(3, s), 0x010101020408102040), 0xff)
                 let rK       := and(shr(shl(4, s), 0x000200040008001000200040008001000200), 0xffff)
 
-                for { let i := 0 } lt(i, tw_words) { i := add(i, 1) } {
-                    mstore(
-                        add(add(B, 8672), shl(5, i)),
-                        mload(add(tw, add(tw_off, shl(5, i))))
-                    )
-                }
+                mcopy(add(B, 4416), add(tw, tw_off), shl(5, tw_words))
 
                 // REPEAT header
                 mstore(add(B, 4256), 0x52)

@@ -231,13 +231,9 @@ object "FalconNTT_Fwd_Opcode" {
                         pop(verbatim_8i_1o(hex"4c", add(B, 8192), 4096, B, 9, 9, 0, 5, mask))
                     }
                     default {
-                        // s=8: copy
-                        for { let i := 0 } lt(i, 32) { i := add(i, 1) } {
-                            mstore(add(B, shl(5, i)), mload(add(add(B, 8192), shl(5, i))))
-                        }
-                        for { let i := 0 } lt(i, 32) { i := add(i, 1) } {
-                            mstore(add(add(B, 1024), shl(5, i)), mload(add(add(B, 11264), shl(5, i))))
-                        }
+                        // s=8: mcopy first half and second half
+                        mcopy(B, add(B, 8192), 1024)
+                        mcopy(add(B, 1024), add(B, 11264), 1024)
                     }
                 }
 

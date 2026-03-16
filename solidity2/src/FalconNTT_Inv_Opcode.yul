@@ -225,13 +225,9 @@ object "FalconNTT_Inv_Opcode" {
                         pop(verbatim_8i_1o(hex"4c", add(B, 2048), 4096, add(B, 10240), 9, 9, 0, 5, mask))
                     }
                     default {
-                        // s=8: copy o1[0..31words] → mrgd[0..1023], o2[32..63words] → mrgd[1024..2047]
-                        for { let i := 0 } lt(i, 32) { i := add(i, 1) } {
-                            mstore(add(add(B, 10240), shl(5, i)), mload(add(add(B, 2048), shl(5, i))))
-                        }
-                        for { let i := 0 } lt(i, 32) { i := add(i, 1) } {
-                            mstore(add(add(B, 11264), shl(5, i)), mload(add(add(B, 5120), shl(5, i))))
-                        }
+                        // s=8: mcopy o1[0..1023] → mrgd, o2[0..1023] → mrgd+1024
+                        mcopy(add(B, 10240), add(B, 2048), 1024)
+                        mcopy(add(B, 11264), add(B, 5120), 1024)
                     }
 
                     // ── MUL: [izext|mrgd] @ B+8192 → data @ B+0 ──

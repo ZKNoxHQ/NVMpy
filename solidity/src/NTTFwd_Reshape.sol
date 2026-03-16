@@ -62,12 +62,7 @@ contract NTTFwd_Reshape {
                 let tw_words := and(shr(shl(3, layer), 0x402010080402010101), 0xff)
 
                 // Copy twiddle data to REPEAT input at B+8672
-                for { let i := 0 } lt(i, tw_words) { i := add(i, 1) } {
-                    mstore(
-                        add(add(B, 8672), shl(5, i)),
-                        mload(add(tw, add(tw_off, shl(5, i))))
-                    )
-                }
+                mcopy(add(B, 8672), add(tw, tw_off), shl(5, tw_words))
 
                 // Update K in REPEAT header
                 mstore(add(B, 8544), rK)

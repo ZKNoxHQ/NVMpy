@@ -82,7 +82,7 @@ echo -e "${B}── Step 4 : Compile Yul NTTs ──${N}"
 for yf in FalconNTT_Fwd_Opcode FalconNTT_Inv_Opcode; do
     YUL_FILE="$SCRIPT_DIR/solidity2/src/${yf}.yul"
     [ -f "$YUL_FILE" ] || die "Missing $YUL_FILE"
-    SOLC_OUT=$(solc --strict-assembly --optimize "$YUL_FILE" 2>&1)
+    SOLC_OUT=$(solc --strict-assembly --optimize --evm-version cancun "$YUL_FILE" 2>&1)
     BIN=$(echo "$SOLC_OUT" | sed -n '/Binary representation:/,/^$/{ /Binary/d; /^$/d; p; }' | tr -d '[:space:]')
     [ -z "$BIN" ] && { echo "$SOLC_OUT"; die "solc failed on $yf"; }
     echo "  $yf: $(( ${#BIN} / 2 )) bytes"
