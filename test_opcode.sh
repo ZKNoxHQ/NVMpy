@@ -132,8 +132,8 @@ bench_opc() {
     fi
 }
 
-G_FWD=$(bench_opc "$ADDR_FWD" "0x7a1a4e46")
-G_INV=$(bench_opc "$ADDR_INV" "0x8d1cc925")
+G_FWD=$(bench_opc "$ADDR_FWD" "gasNttForward()(uint256)")
+G_INV=$(bench_opc "$ADDR_INV" "gasNttInverse()(uint256)")
 
 echo ""
 printf "  %-18s %12s\n" "NTT forward" "${G_FWD}"

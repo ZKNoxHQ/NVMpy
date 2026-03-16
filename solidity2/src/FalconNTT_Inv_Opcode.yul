@@ -1,8 +1,10 @@
-/// @title FalconNTT_Inv_Opcode — Pure Yul, VECOP 0x4c via verbatim
+/// @title FalconNTT_Inv_Opcode — Pure Yul inverse NTT, VECOP 0x4c via verbatim
 /// Compile: solc --strict-assembly --optimize --evm-version cancun FalconNTT_Inv_Opcode.yul
 ///
-/// All inverse twiddles in a data block, datacopy per layer.
-/// VECOP stack: inOff | inLen | outOff | inBit | outBit | outSide | op | mod
+/// Selectors:
+///   0x618c57fd = gasNttInverse()  → returns uint256 gas used
+///   0xdb5037b0 = nttInverseHash() → returns keccak256 of packed output
+///   0x12095763 = nttInverse(uint256[]) → returns uint256[]
 
 object "FalconNTT_Inv_Opcode" {
     code {
@@ -13,58 +15,35 @@ object "FalconNTT_Inv_Opcode" {
         code {
             let sel := shr(224, calldataload(0))
 
-            let isGas := eq(sel, 0x8d1cc925)
-            let isHash := eq(sel, 0xbbccddee)
-            if or(isGas, isHash) {
-
+            // ═══ nttInverse(uint256[]) → 0x12095763 ═══
+            if eq(sel, 0x12095763) {
                 let B := 0x100
-
-                // Pack test poly: a[i] = (i*37+5) % 12289
+                let arrOff := add(4, calldataload(4))
                 for { let i := 0 } lt(i, 64) { i := add(i, 1) } {
-                    let w := 0
-                    for { let j := 0 } lt(j, 8) { j := add(j, 1) } {
-                        let idx := add(mul(i, 8), j)
-                        let v := mod(add(mul(idx, 37), 5), 12289)
-                        w := or(w, shl(sub(224, mul(j, 32)), v))
-                    }
+                    let cd := add(add(arrOff, 32), shl(8, i))
+                    let w := shl(224, and(calldataload(cd), 0xffffffff))
+                    w := or(w, shl(192, and(calldataload(add(cd, 32)), 0xffffffff)))
+                    w := or(w, shl(160, and(calldataload(add(cd, 64)), 0xffffffff)))
+                    w := or(w, shl(128, and(calldataload(add(cd, 96)), 0xffffffff)))
+                    w := or(w, shl( 96, and(calldataload(add(cd, 128)), 0xffffffff)))
+                    w := or(w, shl( 64, and(calldataload(add(cd, 160)), 0xffffffff)))
+                    w := or(w, shl( 32, and(calldataload(add(cd, 192)), 0xffffffff)))
+                    w := or(w,          and(calldataload(add(cd, 224)), 0xffffffff))
                     mstore(add(B, shl(5, i)), w)
                 }
-
-                let g0 := gas()
-
-                // ═══ INVERSE NTT: 9 layers, s=0..8 ═══
-                // Layout: B+0=data(2048), B+2048=o1(2048), B+4096=o2(2048),
-                //         B+6144=scratch(2048), B+8192=izext(2048), B+10240=mrgd(2048)
-
                 let invBase := dataoffset("inv_twiddles")
-
                 for { let s := 0 } lt(s, 9) { s := add(s, 1) } {
-
-                    // ── ADD → o1 at B+2048 ──
                     pop(verbatim_8i_1o(hex"4c", B, 2048, add(B, 2048), s, s, 0, 0, 12289))
-
-                    // ── SUB → o2 at B+4096 ──
                     pop(verbatim_8i_1o(hex"4c", B, 2048, add(B, 4096), s, s, 1, 1, 12289))
-
-                    // ── BUILD izext at B+8192 ──
-                    // (MUST come BEFORE merge — same order as working inline version)
                     let tw_off   := and(shr(shl(4, s), 0x10000fe00fc00f800f000e000c0008000000), 0xffff)
                     let tw_bytes := shl(5, and(shr(shl(3, s), 0x010101020408102040), 0xff))
                     let rK       := and(shr(shl(4, s), 0x000200040008001000200040008001000200), 0xffff)
-
                     switch eq(s, 0)
-                    case 1 {
-                        // s=0 (K=512): datacopy directly to izext
-                        datacopy(add(B, 8192), add(invBase, tw_off), tw_bytes)
-                    }
+                    case 1 { datacopy(add(B, 8192), add(invBase, tw_off), tw_bytes) }
                     default {
-                        // s>=1: datacopy to scratch, then REPEAT → izext
                         datacopy(add(B, 6144), add(invBase, tw_off), tw_bytes)
-                        pop(verbatim_8i_1o(hex"4c",
-                            add(B, 6144), 4096, add(B, 8192), 9, 9, 0, 6, rK))
+                        pop(verbatim_8i_1o(hex"4c", add(B, 6144), 4096, add(B, 8192), 9, 9, 0, 6, rK))
                     }
-
-                    // ── MERGE [o1|o2] → mrgd at B+10240 ──
                     let doWhere := 1
                     let mask := 0
                     switch s
@@ -77,40 +56,86 @@ object "FalconNTT_Inv_Opcode" {
                     case 2 { mask := 0x0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F }
                     case 1 { mask := 0x3333333333333333333333333333333333333333333333333333333333333333 }
                     default { mask := 0x5555555555555555555555555555555555555555555555555555555555555555 }
-
                     switch doWhere
-                    case 1 {
-                        pop(verbatim_8i_1o(hex"4c", add(B, 2048), 4096, add(B, 10240), 9, 9, 0, 5, mask))
+                    case 1 { pop(verbatim_8i_1o(hex"4c", add(B, 2048), 4096, add(B, 10240), 9, 9, 0, 5, mask)) }
+                    default { mcopy(add(B, 10240), add(B, 2048), 1024) mcopy(add(B, 11264), add(B, 5120), 1024) }
+                    pop(verbatim_8i_1o(hex"4c", add(B, 8192), 4096, B, 9, 9, 0, 2, 12289))
+                }
+                mstore(add(B, 6144), 0x00002fe900002fe9000000000000000000000000000000000000000000000000)
+                pop(verbatim_8i_1o(hex"4c", add(B, 6144), 4096, add(B, 8192), 9, 9, 0, 6, 2))
+                pop(verbatim_8i_1o(hex"4c", B, 4096, add(B, 10240), 9, 9, 0, 5, 0))
+                pop(verbatim_8i_1o(hex"4c", add(B, 8192), 4096, B, 9, 9, 0, 2, 12289))
+                let ret := 0x4000
+                mstore(ret, 0x20)
+                mstore(add(ret, 32), 512)
+                for { let i := 0 } lt(i, 64) { i := add(i, 1) } {
+                    let w := mload(add(B, shl(5, i)))
+                    let rd := add(add(ret, 64), shl(8, i))
+                    mstore(rd,              and(shr(224, w), 0xffffffff))
+                    mstore(add(rd, 32),     and(shr(192, w), 0xffffffff))
+                    mstore(add(rd, 64),     and(shr(160, w), 0xffffffff))
+                    mstore(add(rd, 96),     and(shr(128, w), 0xffffffff))
+                    mstore(add(rd, 128),    and(shr( 96, w), 0xffffffff))
+                    mstore(add(rd, 160),    and(shr( 64, w), 0xffffffff))
+                    mstore(add(rd, 192),    and(shr( 32, w), 0xffffffff))
+                    mstore(add(rd, 224),    and(w, 0xffffffff))
+                }
+                return(ret, 16448)
+            }
+
+            // ═══ gasNttInverse() / nttInverseHash() ═══
+            let isGas := eq(sel, 0x618c57fd)
+            let isHash := eq(sel, 0xdb5037b0)
+            if or(isGas, isHash) {
+                let B := 0x100
+                for { let i := 0 } lt(i, 64) { i := add(i, 1) } {
+                    let w := 0
+                    for { let j := 0 } lt(j, 8) { j := add(j, 1) } {
+                        let idx := add(mul(i, 8), j)
+                        let v := mod(add(mul(idx, 37), 5), 12289)
+                        w := or(w, shl(sub(224, mul(j, 32)), v))
                     }
+                    mstore(add(B, shl(5, i)), w)
+                }
+                let g0 := gas()
+                let invBase := dataoffset("inv_twiddles")
+                for { let s := 0 } lt(s, 9) { s := add(s, 1) } {
+                    pop(verbatim_8i_1o(hex"4c", B, 2048, add(B, 2048), s, s, 0, 0, 12289))
+                    pop(verbatim_8i_1o(hex"4c", B, 2048, add(B, 4096), s, s, 1, 1, 12289))
+                    let tw_off   := and(shr(shl(4, s), 0x10000fe00fc00f800f000e000c0008000000), 0xffff)
+                    let tw_bytes := shl(5, and(shr(shl(3, s), 0x010101020408102040), 0xff))
+                    let rK       := and(shr(shl(4, s), 0x000200040008001000200040008001000200), 0xffff)
+                    switch eq(s, 0)
+                    case 1 { datacopy(add(B, 8192), add(invBase, tw_off), tw_bytes) }
                     default {
-                        mcopy(add(B, 10240), add(B, 2048), 1024)
-                        mcopy(add(B, 11264), add(B, 5120), 1024)
+                        datacopy(add(B, 6144), add(invBase, tw_off), tw_bytes)
+                        pop(verbatim_8i_1o(hex"4c", add(B, 6144), 4096, add(B, 8192), 9, 9, 0, 6, rK))
                     }
-
-                    // ── MUL: [izext|mrgd] @ B+8192 → data @ B+0 ──
+                    let doWhere := 1
+                    let mask := 0
+                    switch s
+                    case 8 { doWhere := 0 }
+                    case 7 { mask := 0x00000000000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF }
+                    case 6 { mask := 0x0000000000000000FFFFFFFFFFFFFFFF0000000000000000FFFFFFFFFFFFFFFF }
+                    case 5 { mask := 0x00000000FFFFFFFF00000000FFFFFFFF00000000FFFFFFFF00000000FFFFFFFF }
+                    case 4 { mask := 0x0000FFFF0000FFFF0000FFFF0000FFFF0000FFFF0000FFFF0000FFFF0000FFFF }
+                    case 3 { mask := 0x00FF00FF00FF00FF00FF00FF00FF00FF00FF00FF00FF00FF00FF00FF00FF00FF }
+                    case 2 { mask := 0x0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F }
+                    case 1 { mask := 0x3333333333333333333333333333333333333333333333333333333333333333 }
+                    default { mask := 0x5555555555555555555555555555555555555555555555555555555555555555 }
+                    switch doWhere
+                    case 1 { pop(verbatim_8i_1o(hex"4c", add(B, 2048), 4096, add(B, 10240), 9, 9, 0, 5, mask)) }
+                    default { mcopy(add(B, 10240), add(B, 2048), 1024) mcopy(add(B, 11264), add(B, 5120), 1024) }
                     pop(verbatim_8i_1o(hex"4c", add(B, 8192), 4096, B, 9, 9, 0, 2, 12289))
                 }
-
-                // ═══ SCALE BY n^-1 = 12265 mod 12289 ═══
-                {
-                    mstore(add(B, 6144), 0x00002fe900002fe9000000000000000000000000000000000000000000000000)
-                    pop(verbatim_8i_1o(hex"4c", add(B, 6144), 4096, add(B, 8192), 9, 9, 0, 6, 2))
-                    pop(verbatim_8i_1o(hex"4c", B, 4096, add(B, 10240), 9, 9, 0, 5, 0))
-                    pop(verbatim_8i_1o(hex"4c", add(B, 8192), 4096, B, 9, 9, 0, 2, 12289))
-                }
-
+                mstore(add(B, 6144), 0x00002fe900002fe9000000000000000000000000000000000000000000000000)
+                pop(verbatim_8i_1o(hex"4c", add(B, 6144), 4096, add(B, 8192), 9, 9, 0, 6, 2))
+                pop(verbatim_8i_1o(hex"4c", B, 4096, add(B, 10240), 9, 9, 0, 5, 0))
+                pop(verbatim_8i_1o(hex"4c", add(B, 8192), 4096, B, 9, 9, 0, 2, 12289))
                 let gasUsed := sub(g0, gas())
-
                 switch isGas
-                case 1 {
-                    mstore(0, gasUsed)
-                    return(0, 32)
-                }
-                default {
-                    let h := keccak256(B, 2048)
-                    mstore(0, h)
-                    return(0, 32)
-                }
+                case 1 { mstore(0, gasUsed) return(0, 32) }
+                default { mstore(0, keccak256(B, 2048)) return(0, 32) }
             }
 
             revert(0, 0)

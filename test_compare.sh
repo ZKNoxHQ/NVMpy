@@ -175,11 +175,11 @@ crosscheck() {
     fi
 }
 
-# Forward: precompile selector = nttForwardHash()(bytes32), opcode selector = 0xaabbccdd
-crosscheck "Forward NTT" "$PACKED" "nttForwardHash()(bytes32)" "$OPC_FWD" "0xaabbccdd"
+# Forward: both use same ABI
+crosscheck "Forward NTT" "$PACKED" "nttForwardHash()(bytes32)" "$OPC_FWD" "nttForwardHash()(bytes32)"
 
-# Inverse: precompile selector = nttInverseHash()(bytes32), opcode selector = 0xbbccddee
-crosscheck "Inverse NTT" "$PACKED" "nttInverseHash()(bytes32)" "$OPC_INV" "0xbbccddee"
+# Inverse: both use same ABI
+crosscheck "Inverse NTT" "$PACKED" "nttInverseHash()(bytes32)" "$OPC_INV" "nttInverseHash()(bytes32)"
 
 # ── Step 9: Gas comparison ────────────────────────────────────────
 echo ""
@@ -194,8 +194,8 @@ bench() {
 
 G_PRE_FWD=$(bench "$PACKED" "gasNttForward()(uint256)")
 G_PRE_INV=$(bench "$PACKED" "gasNttInverse()(uint256)")
-G_OPC_FWD=$(bench "$OPC_FWD" "0x7a1a4e46")
-G_OPC_INV=$(bench "$OPC_INV" "0x8d1cc925")
+G_OPC_FWD=$(bench "$OPC_FWD" "gasNttForward()(uint256)")
+G_OPC_INV=$(bench "$OPC_INV" "gasNttInverse()(uint256)")
 G_YUL_FWD=""; G_YUL_INV=""
 [ -n "$YUL" ] && G_YUL_FWD=$(bench "$YUL" "gasNttFwdYul()(uint256)") && G_YUL_INV=$(bench "$YUL" "gasNttInvYul()(uint256)")
 
