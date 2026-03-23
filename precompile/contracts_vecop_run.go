@@ -4,22 +4,22 @@ package vm
 
 // Run executes the VECOP precompile using the pure-Go kernel.
 func (v *vecOpPrecompile) Run(input []byte) ([]byte, error) {
-	op, mod, inBit, outBit, outSide, in, N, maskBytes, err := vecOpParseInput(input)
+	op, mod, inBit, outBit, in, N, maskBytes, err := vecOpParseInput(input)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]uint32, 2*N)
 
+	var C []uint32
 	if op == vecOpWhere {
-		vecOpKernelWhere(in, out, N, inBit, outBit, outSide, maskBytes)
+		C = vecOpKernelWhere(in, N, inBit, outBit, maskBytes)
 	} else {
-		vecOpKernelGo(in, out, N, inBit, outBit, outSide, op, mod)
+		C = vecOpKernelGo(in, N, inBit, outBit, op, mod)
 	}
 
-	return vecOpEncodeBE(out), nil
+	return vecOpEncodeBE(C), nil
 }
 
 // vecOpKernelAVX2 fallback: no CGO available, use Go kernel.
-func vecOpKernelAVX2(in, out []uint32, N int, inBit, outBit, outSide uint32, op int, mod uint32) {
-	vecOpKernelGo(in, out, N, inBit, outBit, outSide, op, mod)
+func vecOpKernelAVX2(in []uint32, N int, inBit, outBit uint32, op int, mod uint32) []uint32 {
+	return vecOpKernelGo(in, N, inBit, outBit, op, mod)
 }

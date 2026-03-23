@@ -1,8 +1,10 @@
 /// @title FalconNTT_Fwd_Opcode — Pure Yul, VECOP 0x4c via verbatim
+/// New spec: 7 stack items, N output, STACK merge
 /// Compile: solc --strict-assembly --optimize --evm-version cancun FalconNTT_Fwd_Opcode.yul
 ///
-/// Real ABI: nttForward(uint256[]), gasNttForward(), nttForwardHash()
-/// Twiddles in data block, datacopy per layer.
+/// ABI: nttForward(uint256[]) -> 0x07821d85
+///      gasNttForward()       -> 0x6fb06bdd
+///      nttForwardHash()      -> 0xe9b62b97
 
 object "FalconNTT_Fwd_Opcode" {
     code {
@@ -13,13 +15,10 @@ object "FalconNTT_Fwd_Opcode" {
         code {
             let sel := shr(224, calldataload(0))
 
-            // ═══ nttForward(uint256[]) → 0x07821d85 ═══
+            // nttForward(uint256[]) -> 0x07821d85
             if eq(sel, 0x07821d85) {
                 let B := 0x100
-                // Decode calldata: [4 sel][32 offset][32 length][32*512 data]
-                // offset = calldataload(4), length = calldataload(add(4, calldataload(4)))
                 let arrOff := add(4, calldataload(4))
-                // Pack 512 uint256 → 64 words of 8×uint32
                 for { let i := 0 } lt(i, 64) { i := add(i, 1) } {
                     let cd := add(add(arrOff, 32), shl(8, i))
                     let w := shl(224, and(calldataload(cd), 0xffffffff))
@@ -32,70 +31,57 @@ object "FalconNTT_Fwd_Opcode" {
                     w := or(w,          and(calldataload(add(cd, 224)), 0xffffffff))
                     mstore(add(B, shl(5, i)), w)
                 }
-                // Run NTT forward
                 let twBase := dataoffset("twiddles")
                 for { let layer := 0 } lt(layer, 9) { layer := add(layer, 1) } {
                     let s := sub(8, layer)
                     let tw_off   := and(shr(shl(4, layer), 0x082004200220012000a00060004000200000), 0xffff)
                     let tw_bytes := shl(5, and(shr(shl(3, layer), 0x402010080402010101), 0xff))
                     let rK       := and(shr(shl(4, layer), 0x020001000080004000200010000800040002), 0xffff)
+                    // 1. REPEAT or datacopy -> twiddles at B+2048
                     switch eq(s, 0)
                     case 1 { datacopy(add(B, 2048), add(twBase, tw_off), tw_bytes) }
                     default {
                         datacopy(add(B, 8192), add(twBase, tw_off), tw_bytes)
-                        pop(verbatim_8i_1o(hex"4c", add(B, 8192), 4096, add(B, 2048), 9, 9, 0, 6, rK))
+                        pop(verbatim_7i_1o(hex"4c", add(B, 8192), 4096, add(B, 2048), 9, 9, 6, rK))
                     }
-                    pop(verbatim_8i_1o(hex"4c", B, 4096, add(B, 4096), 9, 9, 0, 2, 12289))
-                    pop(verbatim_8i_1o(hex"4c", add(B, 4096), 2048, add(B, 8192), s, s, 0, 0, 12289))
-                    pop(verbatim_8i_1o(hex"4c", add(B, 4096), 2048, add(B, 10240), s, s, 1, 1, 12289))
-                    let doWhere := lt(s, 8)
-                    let mask := 0
-                    switch s
-                    case 7 { mask := 0x00000000000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF }
-                    case 6 { mask := 0x0000000000000000FFFFFFFFFFFFFFFF0000000000000000FFFFFFFFFFFFFFFF }
-                    case 5 { mask := 0x00000000FFFFFFFF00000000FFFFFFFF00000000FFFFFFFF00000000FFFFFFFF }
-                    case 4 { mask := 0x0000FFFF0000FFFF0000FFFF0000FFFF0000FFFF0000FFFF0000FFFF0000FFFF }
-                    case 3 { mask := 0x00FF00FF00FF00FF00FF00FF00FF00FF00FF00FF00FF00FF00FF00FF00FF00FF }
-                    case 2 { mask := 0x0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F }
-                    case 1 { mask := 0x3333333333333333333333333333333333333333333333333333333333333333 }
-                    case 0 { mask := 0x5555555555555555555555555555555555555555555555555555555555555555 }
-                    switch doWhere
-                    case 1 { pop(verbatim_8i_1o(hex"4c", add(B, 8192), 4096, B, 9, 9, 0, 5, mask)) }
-                    default { mcopy(B, add(B, 8192), 1024) mcopy(add(B, 1024), add(B, 11264), 1024) }
+                    // 2. MUL: [data(2048)|twiddles(2048)] -> products(2048)
+                    pop(verbatim_7i_1o(hex"4c", B, 4096, add(B, 4096), 9, 9, 2, 12289))
+                    // 3. ADD: products(2048) -> sums(1024)
+                    pop(verbatim_7i_1o(hex"4c", add(B, 4096), 2048, add(B, 6144), s, s, 0, 12289))
+                    // 4. SUB: products(2048) -> diffs(1024)
+                    pop(verbatim_7i_1o(hex"4c", add(B, 4096), 2048, add(B, 7168), s, s, 1, 12289))
+                    // 5. STACK: [sums(1024)|diffs(1024)|pad(2048)] -> data(2048)
+                    pop(verbatim_7i_1o(hex"4c", add(B, 6144), 4096, B, 9, 9, 8, or(2, shl(16, shl(s, 1)))))
                 }
-                // Unpack + ABI return: [32 offset][32 length][32*512 data]
-                let ret := 0x4000
-                mstore(ret, 0x20)
-                mstore(add(ret, 32), 512)
+                // Return packed result as uint256[]
+                let retOff := mload(0x40)
+                mstore(retOff, 0x20)
+                mstore(add(retOff, 0x20), 512)
                 for { let i := 0 } lt(i, 64) { i := add(i, 1) } {
                     let w := mload(add(B, shl(5, i)))
-                    let rd := add(add(ret, 64), shl(8, i))
-                    mstore(rd,              and(shr(224, w), 0xffffffff))
-                    mstore(add(rd, 32),     and(shr(192, w), 0xffffffff))
-                    mstore(add(rd, 64),     and(shr(160, w), 0xffffffff))
-                    mstore(add(rd, 96),     and(shr(128, w), 0xffffffff))
-                    mstore(add(rd, 128),    and(shr( 96, w), 0xffffffff))
-                    mstore(add(rd, 160),    and(shr( 64, w), 0xffffffff))
-                    mstore(add(rd, 192),    and(shr( 32, w), 0xffffffff))
-                    mstore(add(rd, 224),    and(w, 0xffffffff))
+                    let dst := add(add(retOff, 0x40), shl(8, i))
+                    mstore(dst,              and(shr(224, w), 0xffffffff))
+                    mstore(add(dst, 0x20),   and(shr(192, w), 0xffffffff))
+                    mstore(add(dst, 0x40),   and(shr(160, w), 0xffffffff))
+                    mstore(add(dst, 0x60),   and(shr(128, w), 0xffffffff))
+                    mstore(add(dst, 0x80),   and(shr( 96, w), 0xffffffff))
+                    mstore(add(dst, 0xa0),   and(shr( 64, w), 0xffffffff))
+                    mstore(add(dst, 0xc0),   and(shr( 32, w), 0xffffffff))
+                    mstore(add(dst, 0xe0),   and(w, 0xffffffff))
                 }
-                return(ret, 16448)
+                return(retOff, add(0x40, 0x4000))
             }
 
-            // ═══ gasNttForward() → 0x6fb06bdd ═══
-            // ═══ nttForwardHash() → 0xe9b62b97 ═══
-            let isGas := eq(sel, 0x6fb06bdd)
-            let isHash := eq(sel, 0xe9b62b97)
-            if or(isGas, isHash) {
+            // gasNttForward() -> 0x6fb06bdd
+            if eq(sel, 0x6fb06bdd) {
                 let B := 0x100
-                for { let i := 0 } lt(i, 64) { i := add(i, 1) } {
-                    let w := 0
-                    for { let j := 0 } lt(j, 8) { j := add(j, 1) } {
-                        let idx := add(mul(i, 8), j)
-                        let v := mod(add(mul(idx, 37), 5), 12289)
-                        w := or(w, shl(sub(224, mul(j, 32)), v))
-                    }
-                    mstore(add(B, shl(5, i)), w)
+                for { let i := 0 } lt(i, 512) { i := add(i, 1) } {
+                    let v := mod(add(mul(i, 37), 5), 12289)
+                    let wi := shr(3, i)
+                    let bi := and(i, 7)
+                    let off := add(B, shl(5, wi))
+                    let shift := sub(224, shl(5, bi))
+                    mstore(off, or(mload(off), shl(shift, v)))
                 }
                 let g0 := gas()
                 let twBase := dataoffset("twiddles")
@@ -108,30 +94,48 @@ object "FalconNTT_Fwd_Opcode" {
                     case 1 { datacopy(add(B, 2048), add(twBase, tw_off), tw_bytes) }
                     default {
                         datacopy(add(B, 8192), add(twBase, tw_off), tw_bytes)
-                        pop(verbatim_8i_1o(hex"4c", add(B, 8192), 4096, add(B, 2048), 9, 9, 0, 6, rK))
+                        pop(verbatim_7i_1o(hex"4c", add(B, 8192), 4096, add(B, 2048), 9, 9, 6, rK))
                     }
-                    pop(verbatim_8i_1o(hex"4c", B, 4096, add(B, 4096), 9, 9, 0, 2, 12289))
-                    pop(verbatim_8i_1o(hex"4c", add(B, 4096), 2048, add(B, 8192), s, s, 0, 0, 12289))
-                    pop(verbatim_8i_1o(hex"4c", add(B, 4096), 2048, add(B, 10240), s, s, 1, 1, 12289))
-                    let doWhere := lt(s, 8)
-                    let mask := 0
-                    switch s
-                    case 7 { mask := 0x00000000000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF }
-                    case 6 { mask := 0x0000000000000000FFFFFFFFFFFFFFFF0000000000000000FFFFFFFFFFFFFFFF }
-                    case 5 { mask := 0x00000000FFFFFFFF00000000FFFFFFFF00000000FFFFFFFF00000000FFFFFFFF }
-                    case 4 { mask := 0x0000FFFF0000FFFF0000FFFF0000FFFF0000FFFF0000FFFF0000FFFF0000FFFF }
-                    case 3 { mask := 0x00FF00FF00FF00FF00FF00FF00FF00FF00FF00FF00FF00FF00FF00FF00FF00FF }
-                    case 2 { mask := 0x0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F }
-                    case 1 { mask := 0x3333333333333333333333333333333333333333333333333333333333333333 }
-                    case 0 { mask := 0x5555555555555555555555555555555555555555555555555555555555555555 }
-                    switch doWhere
-                    case 1 { pop(verbatim_8i_1o(hex"4c", add(B, 8192), 4096, B, 9, 9, 0, 5, mask)) }
-                    default { mcopy(B, add(B, 8192), 1024) mcopy(add(B, 1024), add(B, 11264), 1024) }
+                    pop(verbatim_7i_1o(hex"4c", B, 4096, add(B, 4096), 9, 9, 2, 12289))
+                    pop(verbatim_7i_1o(hex"4c", add(B, 4096), 2048, add(B, 6144), s, s, 0, 12289))
+                    pop(verbatim_7i_1o(hex"4c", add(B, 4096), 2048, add(B, 7168), s, s, 1, 12289))
+                    pop(verbatim_7i_1o(hex"4c", add(B, 6144), 4096, B, 9, 9, 8, or(2, shl(16, shl(s, 1)))))
                 }
-                let gasUsed := sub(g0, gas())
-                switch isGas
-                case 1 { mstore(0, gasUsed) return(0, 32) }
-                default { mstore(0, keccak256(B, 2048)) return(0, 32) }
+                let g1 := sub(g0, gas())
+                mstore(0, g1)
+                return(0, 32)
+            }
+
+            // nttForwardHash() -> 0xe9b62b97
+            if eq(sel, 0xe9b62b97) {
+                let B := 0x100
+                for { let i := 0 } lt(i, 512) { i := add(i, 1) } {
+                    let v := mod(add(mul(i, 37), 5), 12289)
+                    let wi := shr(3, i)
+                    let bi := and(i, 7)
+                    let off := add(B, shl(5, wi))
+                    let shift := sub(224, shl(5, bi))
+                    mstore(off, or(mload(off), shl(shift, v)))
+                }
+                let twBase := dataoffset("twiddles")
+                for { let layer := 0 } lt(layer, 9) { layer := add(layer, 1) } {
+                    let s := sub(8, layer)
+                    let tw_off   := and(shr(shl(4, layer), 0x082004200220012000a00060004000200000), 0xffff)
+                    let tw_bytes := shl(5, and(shr(shl(3, layer), 0x402010080402010101), 0xff))
+                    let rK       := and(shr(shl(4, layer), 0x020001000080004000200010000800040002), 0xffff)
+                    switch eq(s, 0)
+                    case 1 { datacopy(add(B, 2048), add(twBase, tw_off), tw_bytes) }
+                    default {
+                        datacopy(add(B, 8192), add(twBase, tw_off), tw_bytes)
+                        pop(verbatim_7i_1o(hex"4c", add(B, 8192), 4096, add(B, 2048), 9, 9, 6, rK))
+                    }
+                    pop(verbatim_7i_1o(hex"4c", B, 4096, add(B, 4096), 9, 9, 2, 12289))
+                    pop(verbatim_7i_1o(hex"4c", add(B, 4096), 2048, add(B, 6144), s, s, 0, 12289))
+                    pop(verbatim_7i_1o(hex"4c", add(B, 4096), 2048, add(B, 7168), s, s, 1, 12289))
+                    pop(verbatim_7i_1o(hex"4c", add(B, 6144), 4096, B, 9, 9, 8, or(2, shl(16, shl(s, 1)))))
+                }
+                mstore(0, keccak256(B, 2048))
+                return(0, 32)
             }
 
             revert(0, 0)

@@ -12,7 +12,8 @@ typedef enum {
     OP_PERMUTE = 4,
     OP_WHERE   = 5,
     OP_REPEAT  = 6,
-    OP_RESHAPE = 7
+    OP_RESHAPE = 7,
+    OP_STACK   = 8
 } vecop_t;
 
 void vecop_precompile_avx2(
@@ -38,5 +39,17 @@ void vecop_where(
     uint32_t        outIndexBit,
     uint32_t        outSide,
     const uint8_t*  mask);
+
+/*
+ * SIMPLIFIED: input 2N, output N. No scatter, no copy.
+ * Gathers by inBit, computes C, writes C[0..N-1] to out.
+ */
+void vecop_simple(
+    const uint32_t* in,
+    uint32_t*       out,
+    size_t          N,
+    uint32_t        inIndexBit,
+    vecop_t         op,
+    uint32_t        modulus);
 
 #endif

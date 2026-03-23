@@ -19,7 +19,7 @@
 #include <string.h>
 #include <stdlib.h>
 
-typedef enum { OP_ADD = 0, OP_SUB = 1, OP_MUL = 2, OP_DOT = 3, OP_PERMUTE = 4, OP_WHERE = 5, OP_REPEAT = 6, OP_RESHAPE = 7 } vecop_t;
+typedef enum { OP_ADD = 0, OP_SUB = 1, OP_MUL = 2, OP_DOT = 3, OP_PERMUTE = 4, OP_WHERE = 5, OP_REPEAT = 6, OP_RESHAPE = 7, OP_STACK = 8 } vecop_t;
 
 /* -----------------------------------------------------------------------
  * Barrett precomputation: mu = floor(2^64 / m)
@@ -298,7 +298,11 @@ void vecop_precompile_avx2(
     uint32_t        modulus)
 {
     size_t total = 2 * N;
-    memcpy(out, in, total * sizeof(uint32_t));
+    /* outSide 0/1: copy input→output (preserve other side)
+     * outSide 2/3: no copy (other side stays zero) */
+    if (outSide < 2)
+        memcpy(out, in, total * sizeof(uint32_t));
+    uint32_t side = outSide & 1;
 
     uint64_t mu = modulus ? barrett_mu(modulus) : 0;
     __m256i v_mu_lo = _mm256_set1_epi32((int32_t)(uint32_t)(mu));
@@ -315,7 +319,7 @@ void vecop_precompile_avx2(
     if (in_identity && out_identity && op != OP_DOT && op != OP_PERMUTE && op != OP_REPEAT) {
         const uint32_t* A = in;
         const uint32_t* B = in + N;
-        uint32_t* C = out + (outSide ? N : 0);
+        uint32_t* C = out + (side ? N : 0);
         kernel_barrett(A, B, C, N, op, has_mod, modulus,
                        v_mu_lo, v_mu_hi, v_mod64);
         return;
@@ -423,7 +427,7 @@ void vecop_precompile_avx2(
                    v_mu_lo, v_mu_hi, v_mod64);
 
 do_scatter:
-    fast_scatter(out, C, N, outIndexBit, outSide);
+    fast_scatter(out, C, N, outIndexBit, side);
 
     if (heap_alloc) { free(A); free(B); free(C); }
 }
@@ -445,7 +449,11 @@ void vecop_where(
     const uint8_t*  mask)
 {
     size_t total = 2 * N;
-    memcpy(out, in, total * sizeof(uint32_t));
+    /* outSide 0/1: copy input→output (preserve other side)
+     * outSide 2/3: no copy (other side stays zero) */
+    if (outSide < 2)
+        memcpy(out, in, total * sizeof(uint32_t));
+    uint32_t side = outSide & 1;
 
 #define WHERE_STACK 512
     uint32_t A_s[WHERE_STACK + 8] __attribute__((aligned(32)));
@@ -470,6 +478,80 @@ void vecop_where(
         C[j] = sel ? B[j] : A[j];
     }
 
-    fast_scatter(out, C, N, outIndexBit, outSide);
+    fast_scatter(out, C, N, outIndexBit, side);
     if (heap) { free(A); free(B); free(C); }
+}
+
+/* -----------------------------------------------------------------------
+ * SIMPLIFIED INTERFACE: input 2N, output N (no scatter, no copy)
+ *
+ * vecop_simple() takes 2N uint32 input, gathers by inBit into A[N]/B[N],
+ * computes C[N], writes C directly to out[0..N-1].
+ * No outBit, no outSide, no memcpy of the other side.
+ * --------------------------------------------------------------------- */
+void vecop_simple(
+    const uint32_t* in,
+    uint32_t*       out,
+    size_t          N,
+    uint32_t        inIndexBit,
+    vecop_t         op,
+    uint32_t        modulus)
+{
+    size_t total = 2 * N;
+
+    /* ── Gather ────────────────────────────────────────────── */
+#define SIMPLE_STACK 512
+    uint32_t A_s[SIMPLE_STACK + 8] __attribute__((aligned(32)));
+    uint32_t B_s[SIMPLE_STACK + 8] __attribute__((aligned(32)));
+
+    uint32_t *A = A_s, *B = B_s;
+    int heap = 0;
+    if (N > SIMPLE_STACK) {
+        A = (uint32_t*)aligned_alloc(32, (N + 8) * sizeof(uint32_t));
+        B = (uint32_t*)aligned_alloc(32, (N + 8) * sizeof(uint32_t));
+        heap = 1;
+    }
+
+    fast_gather(A, B, in, N, inIndexBit);
+
+    /* ── Compute C ─────────────────────────────────────────── */
+    if (op == OP_REPEAT) {
+        size_t K = modulus;
+        if (K < 1 || K > N) K = N;
+        for (size_t j = 0; j < N; j++)
+            out[j] = A[(j * K) / N];
+    } else if (op == OP_RESHAPE) {
+        size_t K = modulus;
+        if (K < 2 || K > N || N % K != 0) K = N;
+        size_t cols = N / K;
+        for (size_t j = 0; j < N; j++)
+            out[j] = A[(j % K) * cols + (j / K)];
+    } else if (op == OP_STACK) {
+        /* STACK(K, block): interpret A[N] as (K, G, block) where G = N/(K*block),
+         * transpose axes 0 and 1 → (G, K, block), flatten.
+         * mod encodes: K in lower 16 bits, block in upper 16 bits.
+         * C[j] = A[(j/block%K)*(N/K) + (j/(K*block))*block + j%block] */
+        size_t K = modulus & 0xFFFF;
+        size_t block = modulus >> 16;
+        if (K < 2 || block < 1 || N % (K * block) != 0) { K = 2; block = 1; }
+        size_t part_sz = N / K;
+        for (size_t j = 0; j < N; j++) {
+            size_t b     = j % block;
+            size_t k_idx = (j / block) % K;
+            size_t g_idx = j / (K * block);
+            out[j] = A[k_idx * part_sz + g_idx * block + b];
+        }
+    } else {
+        /* ADD, SUB, MUL — use Barrett kernel */
+        uint64_t mu = modulus ? barrett_mu(modulus) : 0;
+        __m256i v_mu_lo = _mm256_set1_epi32((int32_t)(uint32_t)(mu));
+        __m256i v_mu_hi = _mm256_set1_epi32((int32_t)(uint32_t)(mu >> 32));
+        __m256i v_mod64 = _mm256_set1_epi64x((int64_t)(uint64_t)modulus);
+        int has_mod = (modulus != 0);
+
+        kernel_barrett(A, B, out, N, op, has_mod, modulus,
+                       v_mu_lo, v_mu_hi, v_mod64);
+    }
+
+    if (heap) { free(A); free(B); }
 }

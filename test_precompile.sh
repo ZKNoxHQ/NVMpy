@@ -41,6 +41,7 @@ bash "$SCRIPT_DIR/gen_default_gas.sh"
 cp "$SCRIPT_DIR/precompile/contracts_vecop.go"    "$VMDIR/"
 cp "$SCRIPT_DIR/precompile/contracts_vecop_run.go" "$VMDIR/"
 cp "$SCRIPT_DIR/precompile/vecop_gas_table.go"           "$VMDIR/"
+cp "$SCRIPT_DIR/SHAKE/contracts_shake.go" "$VMDIR/" 2>/dev/null || true
 CONTRACTS="$VMDIR/contracts.go"
 if ! grep -q 'vecOpPrecompile' "$CONTRACTS"; then
     for MAP in PrecompiledContractsOsaka PrecompiledContractsPrague PrecompiledContractsCancun; do

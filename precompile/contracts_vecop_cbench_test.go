@@ -5,108 +5,84 @@ import (
 	"testing"
 )
 
-// ═══════════════════════════════════════════════════════════════════════
-//  C/AVX2 kernel benchmarks — via Go wrapper, no parsing overhead
-// ═══════════════════════════════════════════════════════════════════════
-
-func cBench(b *testing.B, op int, mod uint32, N int) {
-	bit := uint32(0)
-	for tmp := N; tmp > 1; tmp >>= 1 {
-		bit++
-	}
+func benchCKernel(b *testing.B, op int, N int) {
 	in := make([]uint32, 2*N)
-	out := make([]uint32, 2*N)
 	for i := range in {
-		in[i] = uint32((i*37 + 5) % 12289)
+		in[i] = uint32(i*37+5) % 12289
+	}
+	mod := uint32(12289)
+	if op == vecOpRepeat {
+		mod = 2
+	}
+	if op == vecOpReshape {
+		mod = 4
 	}
 	if op == vecOpPermute {
-		for i := 0; i < N; i++ {
-			in[i] = uint32(N - 1 - i)
-		}
+		mod = 0
+	}
+	if op == vecOpStack {
+		mod = 2 | (4 << 16)
 	}
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		vecOpCKernel(in, out, N, bit, bit, 0, op, mod)
-	}
-}
-
-func cBenchWhere(b *testing.B, N int) {
-	bit := uint32(0)
-	for tmp := N; tmp > 1; tmp >>= 1 {
-		bit++
-	}
-	in := make([]uint32, 2*N)
-	out := make([]uint32, 2*N)
-	for i := range in {
-		in[i] = uint32((i*37 + 5) % 12289)
-	}
-	mask := make([]byte, 32)
-	for i := range mask {
-		mask[i] = 0x55
-	}
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		vecOpCWhere(in, out, N, bit, bit, 0, mask)
+		_ = vecOpCKernelSimple(in, N, 9, op, mod)
 	}
 }
 
 func BenchmarkCKernelAdd(b *testing.B) {
-	for _, n := range benchSizes {
-		b.Run(fmt.Sprintf("N=%d", n), func(b *testing.B) { cBench(b, vecOpAdd, 12289, n) })
+	for _, n := range sizes {
+		b.Run(fmt.Sprintf("N=%d", n), func(b *testing.B) { benchCKernel(b, vecOpAdd, n) })
 	}
 }
-
 func BenchmarkCKernelSub(b *testing.B) {
-	for _, n := range benchSizes {
-		b.Run(fmt.Sprintf("N=%d", n), func(b *testing.B) { cBench(b, vecOpSub, 12289, n) })
+	for _, n := range sizes {
+		b.Run(fmt.Sprintf("N=%d", n), func(b *testing.B) { benchCKernel(b, vecOpSub, n) })
 	}
 }
-
 func BenchmarkCKernelMul(b *testing.B) {
-	for _, n := range benchSizes {
-		b.Run(fmt.Sprintf("N=%d", n), func(b *testing.B) { cBench(b, vecOpMul, 12289, n) })
+	for _, n := range sizes {
+		b.Run(fmt.Sprintf("N=%d", n), func(b *testing.B) { benchCKernel(b, vecOpMul, n) })
 	}
 }
-
 func BenchmarkCKernelDot(b *testing.B) {
-	for _, n := range benchSizes {
-		b.Run(fmt.Sprintf("N=%d", n), func(b *testing.B) { cBench(b, vecOpDot, 12289, n) })
+	for _, n := range sizes {
+		b.Run(fmt.Sprintf("N=%d", n), func(b *testing.B) { benchCKernel(b, vecOpDot, n) })
 	}
 }
-
 func BenchmarkCKernelPermute(b *testing.B) {
-	for _, n := range benchSizes {
-		b.Run(fmt.Sprintf("N=%d", n), func(b *testing.B) { cBench(b, vecOpPermute, 0, n) })
+	for _, n := range sizes {
+		b.Run(fmt.Sprintf("N=%d", n), func(b *testing.B) { benchCKernel(b, vecOpPermute, n) })
 	}
 }
-
 func BenchmarkCKernelWhere(b *testing.B) {
-	for _, n := range benchSizes {
-		b.Run(fmt.Sprintf("N=%d", n), func(b *testing.B) { cBenchWhere(b, n) })
-	}
-}
-
-func BenchmarkCKernelRepeat(b *testing.B) {
-	for _, n := range benchSizes {
-		for _, k := range []int{2, 64} {
-			if k > n {
-				continue
-			}
-			b.Run(fmt.Sprintf("N=%d/K=%d", n, k), func(b *testing.B) {
-				cBench(b, vecOpRepeat, uint32(k), n)
-			})
-		}
-	}
-}
-
-func BenchmarkCKernelReshape(b *testing.B) {
-	for _, n := range benchSizes {
-		k := 4
-		if k > n {
-			k = 2
-		}
+	for _, n := range sizes {
 		b.Run(fmt.Sprintf("N=%d", n), func(b *testing.B) {
-			cBench(b, vecOpReshape, uint32(k), n)
+			in := make([]uint32, 2*n)
+			out := make([]uint32, 2*n)
+			for i := range in {
+				in[i] = uint32(i)
+			}
+			mask := make([]byte, 32)
+			mask[31] = 0x55
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				vecOpCWhere(in, out, n, 9, 9, 0, mask)
+			}
 		})
+	}
+}
+func BenchmarkCKernelRep(b *testing.B) {
+	for _, n := range sizes {
+		b.Run(fmt.Sprintf("N=%d", n), func(b *testing.B) { benchCKernel(b, vecOpRepeat, n) })
+	}
+}
+func BenchmarkCKernelReshape(b *testing.B) {
+	for _, n := range sizes {
+		b.Run(fmt.Sprintf("N=%d", n), func(b *testing.B) { benchCKernel(b, vecOpReshape, n) })
+	}
+}
+func BenchmarkCKernelStack(b *testing.B) {
+	for _, n := range sizes {
+		b.Run(fmt.Sprintf("N=%d", n), func(b *testing.B) { benchCKernel(b, vecOpStack, n) })
 	}
 }

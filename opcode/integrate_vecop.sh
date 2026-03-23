@@ -9,8 +9,8 @@
 # precompile_fast.c and precompile_fast.h must be next to this script.
 #
 # Gas model: 8 + N  (N = number of uint32 element pairs)
-# Stack ABI (top -> bottom, 8 pops, 1 push):
-#   inOffset | inLen | outOffset | inBit | outBit | side | op | mod
+# Stack ABI (top -> bottom, 7 pops, 1 push):
+#   inOffset | inLen | outOffset | inBit | outBit | op | mod
 # =============================================================================
 
 set -euo pipefail
@@ -196,118 +196,18 @@ PYEOF
 
 # ── Step 4 : Instruction implementation ──────────────────────────────────────
 echo ""
-echo "-- Step 4 : Create core/vm/instructions_vecop.go --"
+echo "-- Step 4 : Copy core/vm/instructions_vecop.go --"
 
-cat > "$GETH_DIR/core/vm/instructions_vecop.go" << 'GOEOF'
-// instructions_vecop.go -- VECOP opcode (0x49) EVM handler
-// CGo bridge to the AVX2 Barrett-reduction kernel in vecop_avx2.c
-
-package vm
-
-// #cgo CFLAGS: -mavx2 -O3 -march=native
-// #include "vecop_avx2.h"
-// #include <stdlib.h>
-import "C"
-import (
-	"encoding/binary"
-	"math/bits"
-	"unsafe"
-
-	"github.com/ethereum/go-ethereum/params"
-	"github.com/holiman/uint256"
-)
-
-// gasVecop: gas = VecopBaseGas + N  (N = inLen/8 element pairs)
-func gasVecop(evm *EVM, contract *Contract, stack *Stack, mem *Memory, memExpansion uint64) (uint64, error) {
-	inLen := stack.Back(1).Uint64()
-	N := inLen / 8
-	return params.VecopBaseGas + N*params.VecopPerElem, nil
-}
-
-// memoryVecop: conservative upper bound = outOffset + inLen
-func memoryVecop(stack *Stack) (uint64, bool) {
-	outOffset := stack.Back(2).Uint64()
-	inLen := stack.Back(1).Uint64()
-	end, overflow := uint256.NewInt(outOffset).AddOverflow(
-		uint256.NewInt(outOffset), uint256.NewInt(inLen))
-	if overflow {
-		return 0, true
-	}
-	return end.Uint64(), false
-}
-
-// opVecop is the EVM instruction handler for VECOP (0x4c).
-//
-// Pops (8 items, top -> bottom):
-//   inOffset    -- memory offset of input  (2*N uint32s)
-//   inLen       -- byte length of input    (= 8*N, N must be power of 2)
-//   outOffset   -- memory offset of output
-//   inIndexBit  -- gather  index bit
-//   outIndexBit -- scatter index bit
-//   outSide     -- scatter side (0 or 1)
-//   op          -- 0=ADD 1=SUB 2=MUL 3=DOT
-//   modulus     -- Barrett modulus; 0 = no reduction
-//
-// Pushes: 0 on success, 1 on invalid input.
-func opVecop(pc *uint64, evm *EVM, scope *ScopeContext) ([]byte, error) {
-	inOffsetU  := scope.Stack.pop()
-	inLenU     := scope.Stack.pop()
-	outOffsetU := scope.Stack.pop()
-	inBitU     := scope.Stack.pop()
-	outBitU    := scope.Stack.pop()
-	outSideU   := scope.Stack.pop()
-	opU        := scope.Stack.pop()
-	modulusU   := scope.Stack.pop()
-
-	inOffset  := inOffsetU.Uint64()
-	inLen     := inLenU.Uint64()
-	outOffset := outOffsetU.Uint64()
-	inBit     := uint32(inBitU.Uint64())
-	outBit    := uint32(outBitU.Uint64())
-	outSide   := uint32(outSideU.Uint64())
-	op        := C.vecop_t(opU.Uint64())
-	modulus   := uint32(modulusU.Uint64())
-
-	// Validate: inLen must be non-zero, multiple of 8, and N a power of 2
-	if inLen == 0 || inLen%8 != 0 || bits.OnesCount64(inLen/8) != 1 {
-		scope.Stack.push(uint256.NewInt(1))
-		return nil, nil
-	}
-	N := inLen / 8
-
-	inData  := scope.Memory.GetCopy(inOffset, inLen)
-	outData := make([]byte, inLen)
-
-	C.vecop_precompile_avx2(
-		(*C.uint32_t)(unsafe.Pointer(&inData[0])),
-		(*C.uint32_t)(unsafe.Pointer(&outData[0])),
-		C.size_t(N),
-		C.uint32_t(inBit),
-		C.uint32_t(outBit),
-		C.uint32_t(outSide),
-		op,
-		C.uint32_t(modulus),
-	)
-
-	scope.Memory.Set(outOffset, inLen, outData)
-	scope.Stack.push(uint256.NewInt(0))
-	return nil, nil
-}
-
-// uint32sToBytes converts a uint32 slice to little-endian bytes.
-func uint32sToBytes(u []uint32) []byte {
-	b := make([]byte, len(u)*4)
-	for i, v := range u {
-		binary.LittleEndian.PutUint32(b[i*4:], v)
-	}
-	return b
-}
-
-var _ = binary.LittleEndian
-GOEOF
-
-echo "   core/vm/instructions_vecop.go  OK"
-
+PARENT_DIR="$(dirname "$SCRIPT_DIR")"
+if [ -f "$PARENT_DIR/precompile/instructions_vecop.go" ]; then
+    cp "$PARENT_DIR/precompile/instructions_vecop.go" "$GETH_DIR/core/vm/"
+    # Fix include path if needed
+    sed -i 's/precompile_fast.h/vecop_avx2.h/' "$GETH_DIR/core/vm/instructions_vecop.go"
+    echo "   core/vm/instructions_vecop.go  OK"
+else
+    echo "   ERROR: precompile/instructions_vecop.go not found"
+    exit 1
+fi
 # ── Step 5 : Wire into jump table ─────────────────────────────────────────────
 echo ""
 echo "-- Step 5 : Wire VECOP into jump_table.go --"
@@ -334,8 +234,8 @@ injection = (
     "\t\texecute:     opVecop,\n"
     "\t\tdynamicGas:  gasVecop,\n"
     "\t\tconstantGas: 0,\n"
-    "\t\tminStack:    minStack(8, 1),\n"
-    "\t\tmaxStack:    maxStack(8, 1),\n"
+    "\t\tminStack:    minStack(7, 1),\n"
+    "\t\tmaxStack:    maxStack(7, 1),\n"
     "\t\tmemorySize:  memoryVecop,\n"
     "\t}\n"
 )
@@ -419,5 +319,5 @@ echo "   core/vm/jump_table.go              (dispatch entry)"
 echo "   params/protocol_params.go          (gas constants)"
 echo ""
 echo " Build:  CGO_ENABLED=1 go build ./cmd/geth"
-echo " Stack:  inOffset | inLen | outOffset | inBit | outBit | side | op | mod"
+echo " Stack:  inOffset | inLen | outOffset | inBit | outBit | op | mod"
 echo " Gas:    $VECOP_GAS_BASE + N  (N = inLen / 8)"

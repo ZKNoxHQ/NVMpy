@@ -42,6 +42,7 @@ bash "$SCRIPT_DIR/gen_default_gas.sh"
 cp "$SCRIPT_DIR/precompile/contracts_vecop.go"    "$VMDIR/"
 cp "$SCRIPT_DIR/precompile/contracts_vecop_run.go" "$VMDIR/"
 cp "$SCRIPT_DIR/precompile/vecop_gas_table.go"           "$VMDIR/"
+cp "$SCRIPT_DIR/SHAKE/contracts_shake.go" "$VMDIR/" 2>/dev/null || true
 CONTRACTS="$VMDIR/contracts.go"
 if ! grep -q 'vecOpPrecompile' "$CONTRACTS"; then
     for MAP in PrecompiledContractsOsaka PrecompiledContractsPrague PrecompiledContractsCancun; do
@@ -64,8 +65,9 @@ if [ -f "$SCRIPT_DIR/opcode/integrate_vecop.sh" ]; then
 fi
 cp "$SCRIPT_DIR/precompile/instructions_vecop.go" "$VMDIR/"
 rm -f "$VMDIR/precompile_fast.c" "$VMDIR/precompile_fast.h"
-[ -f "$VMDIR/vecop_avx2.c" ] || cp "$SCRIPT_DIR/precompile/precompile_fast.c" "$VMDIR/vecop_avx2.c"
-[ -f "$VMDIR/vecop_avx2.h" ] || cp "$SCRIPT_DIR/precompile/precompile_fast.h" "$VMDIR/vecop_avx2.h"
+cp "$SCRIPT_DIR/precompile/precompile_fast.c" "$VMDIR/vecop_avx2.c"
+cp "$SCRIPT_DIR/precompile/precompile_fast.h" "$VMDIR/vecop_avx2.h"
+sed -i 's/precompile_fast.h/vecop_avx2.h/' "$VMDIR/contracts_vecop_ckernel.go"
 ok "Opcode ready"
 
 # ── Step 3: Build geth ───────────────────────────────────────────
@@ -180,6 +182,40 @@ crosscheck "Forward NTT" "$PACKED" "nttForwardHash()(bytes32)" "$OPC_FWD" "nttFo
 
 # Inverse: both use same ABI
 crosscheck "Inverse NTT" "$PACKED" "nttInverseHash()(bytes32)" "$OPC_INV" "nttInverseHash()(bytes32)"
+
+# ── Step 8b: Python reference cross-check ─────────────────────────
+echo ""
+echo -e "${B}── Step 8b : Python Reference Cross-Check ──${N}"
+if command -v python3 &>/dev/null && python3 -c "from Crypto.Hash import keccak" 2>/dev/null; then
+    PY_FWD=$(cd "$SCRIPT_DIR" && python3 ntt_reference.py --forward-hash 2>/dev/null || echo "")
+    if [ -n "$PY_FWD" ]; then
+        SOL_FWD=$(cast call --rpc-url "$RPC" --from "$ACCOUNT" "$PACKED" "nttForwardHash()(bytes32)" 2>/dev/null || echo "FAILED")
+
+        if [ "$PY_FWD" = "$SOL_FWD" ]; then
+            ok "Forward: Python == Solidity ($PY_FWD)"
+        else
+            fail "Forward: Python=$PY_FWD Solidity=$SOL_FWD"
+        fi
+
+        PY_INV=$(cd "$SCRIPT_DIR" && python3 -c "
+from ntt_reference import test_poly, ntt_inverse, pack_be, hash_ntt
+print('0x' + hash_ntt(ntt_inverse(test_poly())))
+" 2>/dev/null || echo "")
+        SOL_INV=$(cast call --rpc-url "$RPC" --from "$ACCOUNT" "$PACKED" "nttInverseHash()(bytes32)" 2>/dev/null || echo "FAILED")
+        if [ -n "$PY_INV" ]; then
+    
+            if [ "$PY_INV" = "$SOL_INV" ]; then
+                ok "Inverse: Python == Solidity ($PY_INV)"
+            else
+                fail "Inverse: Python=$PY_INV Solidity=$SOL_INV"
+            fi
+        fi
+    else
+        echo "  SKIP (Python NTT failed)"
+    fi
+else
+    echo "  SKIP (pycryptodome not installed: pip install pycryptodome)"
+fi
 
 # ── Step 9: Gas comparison ────────────────────────────────────────
 echo ""
