@@ -86,7 +86,7 @@ kernel = "$KERNEL"
 
 ops = {"Add": 0, "Sub": 1, "Mul": 2, "Dot": 3, "Permute": 4, "Where": 5, "Reshape": 7, "Rep": 6, "Stack": 8}
 sizes = [4, 8, 16, 32, 64, 128, 256, 512, 1024]
-op_names = ["ADD", "SUB", "MUL", "DOT", "PERMUTE", "WHERE", "REPEAT", "RESHAPE"]
+op_names = ["ADD", "SUB", "MUL", "DOT", "PERMUTE", "WHERE", "REPEAT", "RESHAPE", "STACK"]
 
 results = {}
 with open("$TMPDIR/bench.txt") as f:
@@ -107,7 +107,7 @@ for (op_name, size), ns_list in results.items():
             table.setdefault(idx, {})[size] = gas
             break
 
-for op in range(8):
+for op in range(9):
     table.setdefault(op, {})
     for s in sizes:
         if s not in table[op]:
@@ -119,7 +119,7 @@ print(f"\n  {'Op':<10}", end="")
 for s in sizes: print(f"  N={s:>4}", end="")
 print()
 print("  " + "-" * 90)
-for op in range(8):
+for op in range(9):
     print(f"  {op_names[op]:<10}", end="")
     for s in sizes: print(f"  {table[op].get(s, 0):>6}", end="")
     print()
@@ -134,7 +134,7 @@ package vm
 
 var vecopGasPerOp = [9][10]uint64{{
 '''
-for op in range(8):
+for op in range(9):
     vals = ", ".join(str(table[op].get(s, 50+s)) for s in sizes)
     go_src += f'\t{{{vals}}}, // {op_names[op]}\n'
 go_src += '''}
