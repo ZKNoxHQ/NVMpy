@@ -77,7 +77,7 @@ The operation is identified by the least significant byte (`opFlag & 0xFF`):
 | `0x2B` | `+` | ADD | `C[j] = (A[j] + B[j]) % mod` |
 | `0x2D` | `-` | SUB | `C[j] = (A[j] + mod - B[j]) % mod` |
 | `0x2A` | `*` | MUL | `C[j] = (A[j] * B[j]) % mod` |
-| `0x646F742D70726F64756374` | `"dot-product"` | DOT | `C[0] = (Σ A[j]*B[j]) % mod` |
+| `0x2E` | `.` | DOT | `C[0] = (Σ A[j]*B[j]) % mod` |
 | `0x50` | `P` | PERMUTE | `C[j] = B[A[j]]`, out-of-bounds → 0 |
 | `0x57` | `W` | WHERE | `C[j] = mask_bit(j) ? B[j] : A[j]` |
 | `0x52` | `R` | REPEAT | `C[j] = A[(j * K) / N]` |
@@ -161,7 +161,7 @@ RESHAPE is the special case of STACK with `block = 1`.
 The `modulus/parameter` field encodes two values: `K` in the lower 16 bits and `block` in the upper 16 bits (`K | (block << 16)`).
 `C[j] = A[(j/block % K) * (N/K) + (j/(K*block)) * block + j % block]`.
 If `K < 2` or `block < 1` or `N % (K*block) != 0`, defaults to `K=2, block=1`.
-This operation is equivalent to `numpy.reshape(K, -1, block).transpose(1, 0, 2).ravel()` — a 3D block interleave.
+This operation is equivalent to `numpy.stack([lo, hi], axis=1)` — in numpy, `lo` and `hi` carry their shape from a prior `reshape` and `stack` infers the block size implicitly. In the precompile, data is always flat, so the block size is passed explicitly via `K | (block << 16)` in the `modulus/parameter` field.
 In the NTT butterfly, STACK(K=2, block=2^s) merges the ADD and SUB outputs back into the flat data vector.
 
 ### Gas cost
@@ -212,7 +212,7 @@ The operations are designed to mirror standard numpy array operations:
 
 - `REPEAT(K)` = `numpy.repeat(A[:K], N//K)` — element stretch
 - `RESHAPE(K)` = `A.reshape(K, N//K).T.ravel()` — 2D matrix transpose
-- `STACK(K, block)` = `A.reshape(K, -1, block).transpose(1, 0, 2).ravel()` — 3D block interleave
+- `STACK(K, block)` = `np.stack([lo, hi], axis=1)` — block interleave (dimensions passed explicitly since precompile data is flat)
 - `ADD/SUB` with `inIndexBit = s` = operate on `A.reshape(groups, m)[:, :half]` and `[:, half:]` — implicit matrix view
 
 This correspondence makes it straightforward to prototype algorithms in numpy and translate them to precompile calls.

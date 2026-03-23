@@ -39,14 +39,10 @@ func (v *vecOpPrecompile) RequiredGas(input []byte) uint64 {
 			op = 6
 		case 0x48: // 'H' (RESHAPE)
 			op = 7
-		case 0x54: // 'T' (STACK))
+		case 0x54: // 'T' (STACK)
 			op = 8
-			op = 8
-		default:
-			// Check for "dot-product"
-			if len(input) >= 32 && input[20] == 'd' {
-				op = 3
-			}
+		case 0x2E: // '.' (DOT)
+			op = 3
 		}
 	}
 
@@ -83,20 +79,10 @@ func vecOpDecodeOp(flag []byte) (int, error) {
 		return vecOpReshape, nil
 	case flag[31] == 'T':
 		return vecOpStack, nil
-	case vecOpIsDotProduct(flag):
+	case flag[31] == '.':
 		return vecOpDot, nil
 	}
 	return 0, errors.New("vecop: unknown op")
-}
-
-func vecOpIsDotProduct(flag []byte) bool {
-	dp := []byte("dot-product")
-	for i := 0; i+len(dp) <= len(flag); i++ {
-		if string(flag[i:i+len(dp)]) == "dot-product" {
-			return true
-		}
-	}
-	return false
 }
 
 func vecOpDecodeBE(data []byte, n int) []uint32 {

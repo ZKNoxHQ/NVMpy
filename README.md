@@ -47,12 +47,14 @@ make GETH_DIR=~/my-geth ...  # override geth path (default: ~/go-ethereum)
 | ADD | `+` (0x2B) | 0 | `C[j] = (A[j] + B[j]) % mod` | `(A + B) % mod` |
 | SUB | `-` (0x2D) | 1 | `C[j] = (A[j] + mod - B[j]) % mod` | `(A + mod - B) % mod` |
 | MUL | `*` (0x2A) | 2 | `C[j] = (A[j] * B[j]) % mod` | `(A * B) % mod` |
-| DOT | `"dot-product"` | 3 | `C[0] = Σ A[j]*B[j] % mod` | `np.dot(A, B) % mod` |
+| DOT | `.` (0x2E) | 3 | `C[0] = Σ A[j]*B[j] % mod` | `np.dot(A, B) % mod` |
 | PERMUTE | `P` (0x50) | 4 | `C[j] = B[A[j]]`, OOB→0 | `B[A]` |
 | WHERE | `W` (0x57) | 5 | `C[j] = mask_bit_j ? B[j] : A[j]` | `np.where(mask, B, A)` |
 | REPEAT | `R` (0x52) | 6 | `C[j] = A[(j*K)/N]` | `np.repeat(A[:K], N//K)` |
 | RESHAPE | `H` (0x48) | 7 | 2D transpose | `A.reshape(K, N//K).T.ravel()` |
-| STACK | `T` (0x54) | 8 | block interleave | `A.reshape(K, -1, block).transpose(1,0,2).ravel()` |
+| STACK | `T` (0x54) | 8 | block interleave | `np.stack([lo, hi], axis=1)` * |
+
+\* In numpy, `lo` and `hi` carry their shape from a prior `reshape(groups, m)` and `stack(axis=1)` infers the block size implicitly. In the precompile, data is always flat — the block size is passed explicitly via `K | (block << 16)` in the `modulus/parameter` field.
 
 ### `modulus/parameter` interpretation
 

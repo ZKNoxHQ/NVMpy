@@ -46,7 +46,7 @@ contract VecOpBench {
     function benchMul256() external view returns (uint256) { return _benchOp(0x2a, 12289, 256, 8); }
     function benchMul512() external view returns (uint256) { return _benchOp(0x2a, 12289, 512, 9); }
 
-    // DOT = "dot-product" string at end of 32-byte flag
+    // DOT = '.' (0x2E)
     function benchDot256() external view returns (uint256 gasUsed) {
         assembly {
             let N := 256
@@ -56,9 +56,8 @@ contract VecOpBench {
             let buf := mload(0x40)
             mstore(0x40, add(buf, add(inputLen, packedLen)))
 
-            // "dot-product" = 11 bytes, right-aligned in bytes32
-            // ASCII: 64 6f 74 2d 70 72 6f 64 75 63 74
-            mstore(buf, 0x000000000000000000000000000000000000000000646f742d70726f64756374)
+            // '.' = 0x2E, stored at flag[31]
+            mstore(buf, 0x2e)
             mstore(add(buf, 32), 12289)
             mstore(add(buf, 64), 8)
             mstore(add(buf, 96), 8)
