@@ -5,7 +5,7 @@ NVMpy is an EVM extension providing hardware-accelerated modular vector arithmet
 - **Precompile** at address `0x20` — `staticcall`-based, pure Go kernel
 - **Opcode** `0x4c` — inline EVM instruction, C/AVX2 kernel via CGO
 
-Both implement the same 9-operation spec (ADD, SUB, MUL, DOT, PERMUTE, WHERE, REPEAT, RESHAPE, STACK). The Falcon-512 NTT runs at **9.3K gas forward / 9.8K inverse** (opcode, calibrated) or **19K / 20K** (precompile), down from **427K / 464K** in pure Yul — a **23× speedup** (precompile) or **46× speedup** (opcode).
+Both implement the same 9-operation spec (ADD, SUB, MUL, DOT, PERMUTE, WHERE, REPEAT, RESHAPE, STACK). The Falcon-512 NTT runs at **7.1K gas forward / 6.8K inverse** (opcode, calibrated) or **19K / 20K** (precompile), down from **427K / 464K** in pure Yul — a **23× speedup** (precompile) or **64× speedup** (opcode).
 
 ## Quick Start
 
@@ -109,14 +109,14 @@ Both implementations expose the same Solidity ABI. `make test_compare` deploys b
 |---|---|---|---|---|
 | Pure Yul (reference) | 427,040 | 463,695 | 890,735 | 1.0× |
 | **Precompile (0x20)** | **19,250** | **20,004** | **39,254** | **22.7×** |
-| **Opcode (0x4c)** | **9,312** | **9,766** | **19,078** | **46.7×** |
+| **Opcode (0x4c)** | **7,104** | **6,816** | **13,920** | **64.0×** |
 
 ### Savings: precompile → opcode
 
 | | Forward | Inverse | Roundtrip |
 |---|---|---|---|
-| Gas saved | 9,938 | 10,238 | 20,176 |
-| Reduction | -52% | -51% | -51% |
+| Gas saved | 12,146 | 13,188 | 25,334 |
+| Reduction | -63% | -66% | -65% |
 
 The opcode advantage comes from eliminating per-call overhead: no `staticcall` frame (100 gas × ~45 calls), no 128-byte header construction, and no input data copy.
 
@@ -132,7 +132,7 @@ The opcode advantage comes from eliminating per-call overhead: no `staticcall` f
 | Calibrated gas | 24,903 | 26,254 | AVX2-anchored gas costs |
 | mcopy + unified constants | 19,275 | 20,691 | mcopy/datacopy, single TWIDDLES |
 | **STACK merge** | **19,250** | **20,004** | STACK op replaces Yul bit-shuffling |
-| **Opcode + datacopy** | **9,312** | **9,766** | Native opcode, datacopy from data block |
+| **Opcode + STACK** | **7,104** | **6,816** | 7-item stack, vecop_simple, STACK merge |
 
 Full kernel benchmarks: **[BENCHMARKS.md](BENCHMARKS.md)**
 
