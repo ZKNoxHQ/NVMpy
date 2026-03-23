@@ -22,7 +22,7 @@ created: 2026-03-12
 This EIP introduces a precompile at address `0x20` that performs elementwise modular arithmetic on vectors of `uint32` elements.
 Nine operations are defined: ADD, SUB, MUL, DOT (dot product), PERMUTE, WHERE (mask-based mux), REPEAT (element stretch), RESHAPE (2D transpose), and STACK (block interleave).
 A built-in gather mechanism controlled by a bit-index parameter maps directly to NTT butterfly layers, eliminating the need for external data permutation.
-The precompile enables on-chain Falcon-512 NTT polynomial multiplication at approximately 39K gas (forward + inverse), compared to 891K gas in pure EVM — a 23× improvement.
+The precompile enables on-chain Falcon-512 NTT polynomial multiplication at approximately 40K gas (forward + inverse), compared to 891K gas in pure EVM — a 22× improvement.
 
 ## Motivation
 
@@ -180,15 +180,15 @@ The following table shows calibrated gas costs measured on an i7-1370P (AVX2), a
 
 | Op | N=4 | N=8 | N=16 | N=32 | N=64 | N=128 | N=256 | N=512 | N=1024 |
 |---|---|---|---|---|---|---|---|---|---|
-| ADD | 20 | 20 | 21 | 22 | 24 | 29 | 37 | 58 | 92 |
-| SUB | 19 | 20 | 20 | 21 | 23 | 30 | 38 | 59 | 93 |
-| MUL | 20 | 20 | 21 | 22 | 24 | 29 | 37 | 58 | 92 |
-| DOT | 20 | 20 | 21 | 22 | 24 | 29 | 37 | 58 | 92 |
-| PERMUTE | 20 | 20 | 21 | 22 | 24 | 30 | 38 | 60 | 97 |
-| WHERE | 20 | 20 | 21 | 22 | 24 | 29 | 37 | 58 | 92 |
-| REPEAT | 20 | 20 | 21 | 22 | 24 | 29 | 37 | 58 | 92 |
-| RESHAPE | 20 | 20 | 21 | 22 | 24 | 29 | 37 | 58 | 92 |
-| STACK | 20 | 20 | 21 | 22 | 24 | 29 | 37 | 58 | 92 |
+| ADD | 9 | 8 | 10 | 12 | 17 | 27 | 47 | 88 | 185 |
+| SUB | 8 | 8 | 10 | 14 | 17 | 27 | 49 | 91 | 186 |
+| MUL | 8 | 8 | 10 | 11 | 17 | 27 | 47 | 86 | 180 |
+| DOT | 8 | 8 | 11 | 11 | 17 | 26 | 46 | 87 | 182 |
+| PERMUTE | 7 | 8 | 9 | 10 | 13 | 19 | 31 | 58 | 117 |
+| WHERE | 6 | 7 | 7 | 8 | 11 | 16 | 26 | 47 | 99 |
+| REPEAT | 8 | 9 | 10 | 17 | 29 | 52 | 100 | 203 | 402 |
+| RESHAPE | 8 | 9 | 11 | 17 | 29 | 54 | 101 | 198 | 395 |
+| STACK | 8 | 8 | 9 | 10 | 13 | 18 | 32 | 60 | 119 |
 
 A future EIP revision MAY adopt hardware-calibrated gas costs once cross-platform benchmarks are available.
 
@@ -248,7 +248,7 @@ The linear formula `50 + N` was chosen as a conservative default.
 The base cost (50) covers input validation and output encoding overhead.
 The per-element cost (1) reflects that the arithmetic kernel scales linearly with N.
 
-Calibration against ecrecover (3000 gas ≈ 55,000 ns on i7-1370P) shows that the actual AVX2 kernel cost for MUL at N=512 is approximately 60 gas — an order of magnitude below the default formula.
+Calibration against ecrecover (3000 gas ≈ 54,152 ns on i7-1370P) shows that the actual AVX2 kernel cost for MUL at N=512 is approximately 86 gas — an order of magnitude below the default formula.
 The conservative default ensures that even software-only implementations (no SIMD) remain profitable to execute.
 
 ### Twiddle factor management
@@ -361,7 +361,7 @@ for layer = 0..8:
 | Implementation | Forward | Inverse | Roundtrip | vs Pure Yul |
 |---|---|---|---|---|
 | Pure Yul (reference) | 427,040 | 463,695 | 890,735 | 1.0× |
-| **NVMpy precompile** | **19,250** | **20,004** | **39,254** | **22.7×** |
+| **NVMpy precompile** | **19,786** | **20,541** | **40,327** | **22.1×** |
 
 ## Security Considerations
 

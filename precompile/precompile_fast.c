@@ -530,16 +530,97 @@ void vecop_simple(
         /* STACK(K, block): interpret A[N] as (K, G, block) where G = N/(K*block),
          * transpose axes 0 and 1 → (G, K, block), flatten.
          * mod encodes: K in lower 16 bits, block in upper 16 bits.
-         * C[j] = A[(j/block%K)*(N/K) + (j/(K*block))*block + j%block] */
+         * C[j] = A[(j/block%K)*(N/K) + (j/(K*block))*block + j%block]
+         *
+         * Optimized for K=2, block=power-of-2 (NTT butterfly merge). */
         size_t K = modulus & 0xFFFF;
         size_t block = modulus >> 16;
         if (K < 2 || block < 1 || N % (K * block) != 0) { K = 2; block = 1; }
-        size_t part_sz = N / K;
-        for (size_t j = 0; j < N; j++) {
-            size_t b     = j % block;
-            size_t k_idx = (j / block) % K;
-            size_t g_idx = j / (K * block);
-            out[j] = A[k_idx * part_sz + g_idx * block + b];
+
+        if (K == 2 && block >= 1 && (block & (block - 1)) == 0) {
+            /* Fast path: K=2, block is power of 2.
+             * A = [lo(N/2) | hi(N/2)]
+             * out = interleave blocks: [lo_g0, hi_g0, lo_g1, hi_g1, ...] */
+            size_t half = N / 2;
+            size_t G = half / block;
+
+            if (block == 1) {
+                /* block=1: element interleave [lo0,hi0,lo1,hi1,...]
+                 * Use AVX2 unpack to interleave 8 pairs at a time */
+                size_t i = 0;
+                for (; i + 7 < half; i += 8) {
+                    __m256i lo = _mm256_loadu_si256((const __m256i*)(A + i));
+                    __m256i hi = _mm256_loadu_si256((const __m256i*)(A + half + i));
+                    /* unpacklo/hi interleave 32-bit lanes within 128-bit halves */
+                    __m256i a = _mm256_unpacklo_epi32(lo, hi);  /* l0,h0,l1,h1 | l4,h4,l5,h5 */
+                    __m256i b = _mm256_unpackhi_epi32(lo, hi);  /* l2,h2,l3,h3 | l6,h6,l7,h7 */
+                    /* permute to fix cross-lane: want l0,h0,l1,h1,l2,h2,l3,h3 */
+                    __m256i r0 = _mm256_permute2x128_si256(a, b, 0x20); /* lo128(a)|lo128(b) */
+                    __m256i r1 = _mm256_permute2x128_si256(a, b, 0x31); /* hi128(a)|hi128(b) */
+                    _mm256_storeu_si256((__m256i*)(out + 2*i),     r0);
+                    _mm256_storeu_si256((__m256i*)(out + 2*i + 8), r1);
+                }
+                for (; i < half; i++) {
+                    out[2*i]     = A[i];
+                    out[2*i + 1] = A[half + i];
+                }
+            } else if (block == 2) {
+                /* block=2: copy pairs directly */
+                for (size_t g = 0; g < G; g++) {
+                    out[g*4]     = A[g*2];
+                    out[g*4 + 1] = A[g*2 + 1];
+                    out[g*4 + 2] = A[half + g*2];
+                    out[g*4 + 3] = A[half + g*2 + 1];
+                }
+            } else if (block == 4) {
+                /* block=4: copy quads directly */
+                for (size_t g = 0; g < G; g++) {
+                    const uint32_t *lo = A + g*4;
+                    const uint32_t *hi = A + half + g*4;
+                    uint32_t *d = out + g*8;
+                    d[0]=lo[0]; d[1]=lo[1]; d[2]=lo[2]; d[3]=lo[3];
+                    d[4]=hi[0]; d[5]=hi[1]; d[6]=hi[2]; d[7]=hi[3];
+                }
+            } else if (block <= 16) {
+                /* block=8,16: AVX2 direct copy (1-2 vectors per block) */
+                for (size_t g = 0; g < G; g++) {
+                    const uint32_t *lo_src = A + g * block;
+                    const uint32_t *hi_src = A + half + g * block;
+                    uint32_t *lo_dst = out + g * 2 * block;
+                    uint32_t *hi_dst = lo_dst + block;
+                    _mm256_storeu_si256((__m256i*)lo_dst,
+                        _mm256_loadu_si256((const __m256i*)lo_src));
+                    _mm256_storeu_si256((__m256i*)hi_dst,
+                        _mm256_loadu_si256((const __m256i*)hi_src));
+                    if (block == 16) {
+                        _mm256_storeu_si256((__m256i*)(lo_dst + 8),
+                            _mm256_loadu_si256((const __m256i*)(lo_src + 8)));
+                        _mm256_storeu_si256((__m256i*)(hi_dst + 8),
+                            _mm256_loadu_si256((const __m256i*)(hi_src + 8)));
+                    }
+                }
+            } else if (block >= 32) {
+                if (block == half) {
+                    /* block=half (s=log2(N)-1): identity — just copy */
+                    memcpy(out, A, N * sizeof(uint32_t));
+                } else {
+                    /* block=32..half/2: use libc memcpy (optimized with prefetch) */
+                    size_t bytes = block * sizeof(uint32_t);
+                    for (size_t g = 0; g < G; g++) {
+                        memcpy(out + g*2*block,        A + g*block,         bytes);
+                        memcpy(out + g*2*block + block, A + half + g*block, bytes);
+                    }
+                }
+            }
+        } else {
+            /* General fallback */
+            size_t part_sz = N / K;
+            for (size_t j = 0; j < N; j++) {
+                size_t b     = j % block;
+                size_t k_idx = (j / block) % K;
+                size_t g_idx = j / (K * block);
+                out[j] = A[k_idx * part_sz + g_idx * block + b];
+            }
         }
     } else {
         /* ADD, SUB, MUL — use Barrett kernel */

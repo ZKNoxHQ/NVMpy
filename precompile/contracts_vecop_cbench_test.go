@@ -21,7 +21,7 @@ func benchCKernel(b *testing.B, op int, N int) {
 		mod = 0
 	}
 	if op == vecOpStack {
-		mod = 2 | (4 << 16)
+		mod = 2 | (2 << 16)
 	}
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
