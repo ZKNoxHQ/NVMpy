@@ -2,15 +2,18 @@
 
 NVMpy is an EVM extension providing hardware-accelerated modular vector arithmetic for post-quantum cryptography on-chain. Two implementations:
 
-- **Precompile** at address `0x20` — `staticcall`-based, pure Go kernel
+- **Precompile** at address `0x20` — `staticcall`-based, pure Go / C+AVX2 kernel
 - **Opcode** `0x4c` — inline EVM instruction, C/AVX2 kernel via CGO
 
-Both implement the same 9-operation spec (ADD, SUB, MUL, DOT, PERMUTE, WHERE, REPEAT, RESHAPE, STACK). The Falcon-512 NTT runs at **7.6K gas forward / 7.4K inverse** (opcode, calibrated) or **19K / 20K** (precompile), down from **427K / 464K** in pure Yul — a **23× speedup** (precompile) or **59× speedup** (opcode).
+Both implement the same 9-operation spec (ADD, SUB, MUL, DOT, PERMUTE, WHERE, REPEAT, RESHAPE, STACK). The Falcon-512 NTT kernel runs at **16.5K gas forward / 16.5K inverse** (precompile, isolated kernel) down from **427K / 464K** in pure Yul.
+
+At the signature level, NVMpy accelerates a full ETHFALCON verification from **1.48M gas (pure Yul)** down to **371K gas (NVMpy precompile)** — a **3.99× end-to-end speedup**.
 
 ## Quick Start
 
 ```bash
 make help                    # show all targets
+make test_ethfalcon          # full ethfalcon verify bench vs pure-Yul baseline
 make test_precompile         # build geth + precompile, run NTT tests + gas
 make test_opcode             # build geth + opcode, compile Yul NTT, bench
 make test_compare            # build both, cross-check outputs, compare gas
@@ -21,6 +24,73 @@ make bench                   # raw kernel benchmarks (Go/C/AVX2 vs ecrecover)
 make clean                   # remove build artifacts
 make GETH_DIR=~/my-geth ...  # override geth path (default: ~/go-ethereum)
 ```
+
+## ETHFALCON Verification Benchmark
+
+The full signature-verification pipeline (hash-to-point + HALFMUL + normalize) has been ported from the reference [ZKNOX `ZKNOX_ethfalcon.sol`](https://github.com/ZKNoxHQ/falcon) to use the NVMpy precompile. The Solidity contract `ZKNOX_ethfalcon_NVMpy` is a **drop-in replacement** with an identical `verify(bytes, bytes, uint256[], uint256[])` ABI.
+
+### Reproducing
+
+```bash
+# Requires: geth source tree at ~/go-ethereum, forge, cast, jq, python3
+./test_ethfalcon_nvmpy.sh ~/go-ethereum
+```
+
+This script (12 passing tests):
+1. Patches geth with the VECOP precompile (address 0x20)
+2. Builds geth with `CGO_ENABLED=1`, launches a local dev node
+3. Deploys `ZKNOX_ethfalcon_NVMpy` + baseline `ZKNOX_ethfalcon` (pure-Yul reference)
+4. Runs compatibility tests against 5 KAT vectors
+5. Benchmarks all public APIs (kernel and end-to-end), computing the speedup ratio
+
+### Results
+
+Measured on an **Intel i7-1370P** (AVX2), averaged over 5 test vectors. Execution gas excludes the calldata intrinsic.
+
+#### End-to-end verification
+
+| Verifier | Execution gas | vs baseline |
+|---|---|---|
+| Baseline `ZKNOX_ethfalcon` (pure-Yul) | **1,480,158** | 1.00× |
+| `ZKNOX_ethfalcon_NVMpy.verify` | **370,790** | **3.99×** |
+| `ZKNOX_ethfalcon_NVMpy.verifyPacked` | 319,986 | 4.63× |
+| `ZKNOX_ethfalcon_NVMpy.verifyCore` (no hashToPoint) | 287,509 | 5.15× |
+| `ZKNOX_ethfalcon_NVMpy.verifyCorePacked` (fully packed) | **227,639** | **6.50×** |
+
+Compared to the baseline, `verify` saves **1,109,368 gas per signature (74.9%)**.
+
+#### Polynomial multiplication primitive
+
+| Primitive | Gas | Notes |
+|---|---|---|
+| `halfMul` (compact I/O) | 119,030 | falcon-compatible format |
+| `halfMulPacked` (uint32 BE I/O) | **59,469** | NVMpy-native format |
+
+`halfMulPacked` computes `Compact(NTTINV(NTT(Expand(s2)) × Expand(ntth)))` via two NTT calls plus one vectorized modular multiply — a complete negacyclic polynomial product on F_12289[X]/(X^512+1) in under 60K gas.
+
+#### Isolated kernel costs (gasleft() deltas, no I/O marshalling)
+
+| Kernel | Gas |
+|---|---|
+| `_nttFwdPacked` (45 staticcalls to 0x20) | 16,513 |
+| `_nttInvPacked` (43 staticcalls to 0x20) | 16,523 |
+| `_vecMulModPacked` (1 staticcall) | 825 |
+| `halfMul` kernel (compact format, includes 2× unpack) | 71,587 |
+| `halfMul` kernel PACKED (no unpack) | 33,799 |
+| `_hashToPointEVMInline` (Keccak-CTR XOF, expanded 16KB output) | 94,161 |
+| `_hashToPointEVMCompact` (1KB output) | 112,404 |
+
+### Architecture
+
+The full `ZKNOX_ethfalcon_NVMpy` verifier lives in a single contract (15,940 bytes of bytecode) with all NTT logic inlined via the `ZKNOX_NTT_NVMpy_Fast` abstract contract. Coefficients stay in a 32 KB scratch buffer as packed uint32 big-endian throughout the HALFMUL pipeline — no cross-contract calls, no `uint256[](512)` marshalling between stages.
+
+Two coefficient formats are supported:
+- **Compact** (`uint256[32]`, 1 KB): falcon's native 16×uint16 LE per word layout, for backward ABI compatibility.
+- **Packed uint32 BE** (`bytes(2048)`, 2 KB): NVMpy-native layout matching the VECOP precompile's input contract. Skipping the `_unpackCompactToU32` step saves ~15K gas per unpack avoided.
+
+Both formats are exposed through paired APIs (`verify`/`verifyPacked`, `halfMul`/`halfMulPacked`, etc.), letting integrators choose between ABI compatibility and peak gas efficiency.
+
+See **[ETHFALCON_BENCH.md](ETHFALCON_BENCH.md)** for the full measurement table and methodology.
 
 ## Precompile Specification
 
@@ -74,7 +144,7 @@ make GETH_DIR=~/my-geth ...  # override geth path (default: ~/go-ethereum)
 
 Gas is determined by a per-operation, per-size lookup table. Default: `50 + N`. After `make calibrate`, costs are anchored to ecrecover (3000 gas) and reflect actual C/AVX2 kernel performance.
 
-## Falcon-512 NTT
+## Falcon-512 NTT (low-level)
 
 ### Per-layer flow (5 precompile calls)
 
@@ -97,29 +167,32 @@ STACK([sums|diffs], K=2, block=2^s) → data[512]
 | Linearity | `NTT(a+b) == NTT(a) + NTT(b)` |
 | Range | All outputs ∈ [0, 12289) |
 | PolyMul Identity | `a × [1,0,...,0] == a` |
+| KAT (ethfalcon) | 5 real signature vectors roundtrip bit-exact |
 
 ### Cross-check (precompile vs opcode)
 
 Both implementations expose the same Solidity ABI. `make test_compare` deploys both, calls `nttForwardHash()` and `nttInverseHash()` on both, and verifies the keccak256 hashes match on the test polynomial `a[i] = (i×37+5) % 12289`.
 
-## Gas Results
+## NTT Kernel Gas History
 
 **CPU**: i7-1370P, calibrated gas table (AVX2, anchored to ecrecover at 3000 gas)
 
 | Implementation | Forward | Inverse | Roundtrip | vs Pure Yul |
 |---|---|---|---|---|
 | Pure Yul (reference) | 427,040 | 463,695 | 890,735 | 1.0× |
-| **Precompile (0x20)** | **19,786** | **20,541** | **40,327** | **22.1×** |
-| **Opcode (0x4c)** | **7,640** | **7,353** | **14,993** | **59.4×** |
+| **Precompile (0x20), kernel v2** | **16,513** | **16,523** | **33,036** | **27.0×** |
+| **Opcode (0x4c)** | **7,640** | **6,955** | **14,595** | **61.0×** |
+
+Kernel-only cost; end-to-end (through the Solidity wrapper, with pack/unpack and marshalling) lives in the ethfalcon benchmark table above.
 
 ### Savings: precompile → opcode
 
 | | Forward | Inverse | Roundtrip |
 |---|---|---|---|
-| Gas saved | 12,146 | 13,188 | 25,334 |
-| Reduction | -61% | -64% | -63% |
+| Gas saved | ~8,900 | ~9,500 | ~18,400 |
+| Reduction | -54% | -58% | -56% |
 
-The opcode advantage comes from eliminating per-call overhead: no `staticcall` frame (100 gas × ~45 calls), no 128-byte header construction, and no input data copy.
+The opcode advantage comes from eliminating per-call overhead: no `staticcall` frame (~100 gas × ~45 calls), no 96-byte header construction, and no input data copy.
 
 ### NTT Optimization History
 
@@ -133,10 +206,11 @@ The opcode advantage comes from eliminating per-call overhead: no `staticcall` f
 | Calibrated gas | 24,903 | 26,254 | AVX2-anchored gas costs |
 | mcopy + unified constants | 19,275 | 20,691 | mcopy/datacopy, single TWIDDLES |
 | STACK merge | 19,250 | 20,004 | STACK op replaces Yul bit-shuffling |
-| **AVX2 STACK** | **19,786** | **20,541** | AVX2 unpack/memcpy for STACK |
-| **Opcode + STACK** | **7,640** | **7,353** | 7-item stack, vecop_simple |
+| AVX2 STACK | 19,786 | 20,541 | AVX2 unpack/memcpy for STACK |
+| **Inlined kernel (v2)** | **16,513** | **16,523** | In-place on shared B buffer, no cross-contract |
+| **Opcode + STACK** | **7,640** | **6,955** | 7-item stack, vecop_simple |
 
-Full kernel benchmarks: **[BENCHMARKS.md](BENCHMARKS.md)**
+Full kernel benchmarks: **[BENCHMARKS.md](BENCHMARKS.md)** · Ethfalcon end-to-end: **[ETHFALCON_BENCH.md](ETHFALCON_BENCH.md)**
 
 ## Repository Structure
 
@@ -144,44 +218,57 @@ Full kernel benchmarks: **[BENCHMARKS.md](BENCHMARKS.md)**
 NVMpy/
 ├── Makefile
 ├── README.md
-├── BENCHMARKS.md                        ← raw benchmark data tables
+├── BENCHMARKS.md                        ← raw kernel benchmark tables
+├── ETHFALCON_BENCH.md                   ← ethfalcon end-to-end benchmark
+├── test_ethfalcon_nvmpy.sh              ← full ethfalcon bench harness
 ├── calibrate.sh                         ← benchmark kernel → generate gas table
 ├── gen_default_gas.sh                   ← create default gas table if absent
 │
 ├── EIPs/
-│   ├── eip-nvmpy.md                    ← NVMpy precompile EIP draft
-│   └── eip-shake256.md                 ← SHAKE-256 precompile EIP draft
+│   ├── eip-nvmpy.md                     ← NVMpy precompile EIP draft
+│   └── eip-shake256.md                  ← SHAKE-256 precompile EIP draft
 │
 ├── precompile/                          ← Go/C kernel (shared by precompile + opcode)
-│   ├── contracts_vecop.go                  9 ops, pure Go, 128B header, N output
-│   ├── contracts_vecop_run.go              build-tag dispatch
-│   ├── contracts_vecop_ckernel.go          CGO bridge to C/AVX2
-│   ├── instructions_vecop.go               opcode handler
-│   ├── precompile_fast.c                   AVX2 kernel (Barrett reduction)
-│   ├── precompile_fast.h                   C header
-│   ├── nvmpy_ntt_test.c                   standalone C NTT test (8 algebraic tests)
-│   ├── contracts_vecop_ntt_test.go        Go NTT roundtrip (10 seeds)
-│   ├── contracts_vecop_bench_test.go      Go kernel benchmarks
-│   └── contracts_vecop_cbench_test.go     C/AVX2 kernel benchmarks
+│   ├── contracts_vecop.go               9 ops, pure Go, 128B header, N output
+│   ├── contracts_vecop_run.go           build-tag dispatch
+│   ├── contracts_vecop_ckernel.go       CGO bridge to C/AVX2
+│   ├── instructions_vecop.go            opcode handler
+│   ├── precompile_fast.c                AVX2 kernel (Barrett reduction)
+│   ├── precompile_fast.h                C header
+│   ├── nvmpy_ntt_test.c                 standalone C NTT test (8 algebraic tests)
+│   ├── contracts_vecop_ntt_test.go      Go NTT roundtrip (10 seeds)
+│   ├── contracts_vecop_bench_test.go    Go kernel benchmarks
+│   └── contracts_vecop_cbench_test.go   C/AVX2 kernel benchmarks
 │
-├── solidity/                            ← precompile NTT (Foundry)
-│   └── src/
-│       ├── FalconNTT_Fwd.sol               forward NTT, STACK merge, mcopy twiddles
-│       ├── FalconNTT_Inv.sol               inverse NTT, STACK merge
-│       ├── FalconNTT_Packed.sol            test harness + hash cross-check
-│       └── FalconNTT_Yul.sol               reference: pure Yul (427K gas)
+├── solidity/                            ← Foundry project (precompile path)
+│   ├── src/
+│   │   ├── ZKNOX_ethfalcon_NVMpy.sol         ★ full ETHFALCON verifier (371K gas)
+│   │   ├── ZKNOX_NTT_NVMpy_Fast.sol           abstract: NTT primitives on packed u32
+│   │   ├── ZKNOX_HashToPoint_NVMpy.sol        standalone Keccak-CTR XOF helper
+│   │   ├── FalconNTT_Fwd.sol                  low-level NTT forward bench contract
+│   │   ├── FalconNTT_Inv.sol                  low-level NTT inverse bench contract
+│   │   ├── FalconNTT_Packed.sol               test harness + hash cross-check
+│   │   ├── FalconNTT_Yul.sol                  reference: pure Yul (427K gas)
+│   │   └── baseline/                          pure-Yul ZKNOX_ethfalcon (comparison)
+│   └── test/
+│       └── ZKNOX_ethfalcon_NVMpy.t.sol        testVerify wrapper for bench script
 │
 ├── solidity2/                           ← opcode NTT (pure Yul, solc --strict-assembly)
 │   └── src/
-│       ├── FalconNTT_Fwd_Opcode.yul       forward NTT via verbatim 0x4c
-│       └── FalconNTT_Inv_Opcode.yul       inverse NTT via verbatim 0x4c
+│       ├── FalconNTT_Fwd_Opcode.yul          forward NTT via verbatim 0x4c
+│       └── FalconNTT_Inv_Opcode.yul          inverse NTT via verbatim 0x4c
 │
-├── SHAKE/                               ← SHAKE-256 precompile (0x21)
+├── falcon_port/                         ← Python cross-check + test vectors
+│   ├── crosscheck_all.py                10-stage algebraic regression
+│   ├── test_vectors_all.json            5 KAT signatures (h, salt, s2, ntth, hashed)
+│   └── falcon_twiddles_{fwd,inv}.hex    precomputed NTT twiddles
 │
-├── test_precompile.sh
-├── test_opcode.sh
-├── test_compare.sh
-└── benchmark.sh
+├── SHAKE/                               ← SHAKE-256 precompile (0x21) — separate EIP
+│
+├── test_precompile.sh                   ← low-level NTT precompile test
+├── test_opcode.sh                       ← low-level NTT opcode test
+├── test_compare.sh                      ← cross-check both paths
+└── benchmark.sh                         ← raw C/Go kernel benchmarks
 ```
 
 ## Prerequisites
@@ -190,6 +277,7 @@ NVMpy/
 - [Foundry](https://book.getfoundry.sh/getting-started/installation) (forge, cast) — for precompile path
 - [solc](https://docs.soliditylang.org/en/latest/installing-solidity.html) 0.8.26+ — for opcode path (`--strict-assembly --evm-version cancun`)
 - Geth source tree
+- Python 3.8+ with `numpy` — for Python cross-checks
 
 ## Authors
 

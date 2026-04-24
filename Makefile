@@ -2,6 +2,7 @@
 # NVMpy Makefile — VECOP precompile + opcode + SHAKE for Falcon-512 NTT
 #
 # Targets:
+#   make test_ethfalcon   — full ETHFALCON verify bench vs pure-Yul baseline
 #   make test_precompile  — build geth + precompile (0x20), run NTT tests
 #   make test_opcode      — build geth + opcode (0x4c), compile Yul NTT, bench
 #   make test_compare     — build both, compare gas side by side
@@ -29,12 +30,13 @@ else
 endif
 export VECOP_GO_TAGS
 
-.PHONY: test_precompile test_opcode test_compare test_reshapentt bench calibrate gasview shake shake_bench clean help
+.PHONY: test_ethfalcon test_precompile test_opcode test_compare test_reshapentt bench calibrate gasview shake shake_bench clean help
 
 help:
 	@echo ""
 	@echo "  NVMpy — VECOP precompile + opcode + SHAKE for Falcon-512 NTT"
 	@echo ""
+	@echo "  make test_ethfalcon    Full ETHFALCON verify bench vs pure-Yul baseline"
 	@echo "  make test_precompile   Build geth with precompile (0x20), test NTT"
 	@echo "  make test_opcode       Build geth with opcode (0x4c), compile Yul, bench"
 	@echo "  make test_compare      Build both, compare gas side by side"
@@ -47,6 +49,9 @@ help:
 	@echo ""
 	@echo "  GETH_DIR=$(GETH_DIR)"
 	@echo ""
+
+test_ethfalcon:
+	@bash test_ethfalcon_nvmpy.sh $(GETH_DIR)
 
 test_precompile:
 	@bash test_precompile.sh $(GETH_DIR)
