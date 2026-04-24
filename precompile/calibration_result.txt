@@ -1,0 +1,85 @@
+======================================================================
+  Anchor: ecrecover (measured)
+======================================================================
+  ecrecover: 3000 gas / 62479 ns
+  ratio:     0.048016 gas/ns
+
+======================================================================
+  Linear fits (PureGo), margin=120%
+======================================================================
+
+  ADD (nomod): 33 pts, N=4..4096
+    ns = 10.2 + 16.640*N  (R^2=0.9994)
+    base_gas=1, per_lane_gas=0.9588
+    @N=1024: 17049 ns -> 982 gas
+
+  DOT (nomod): 33 pts, N=4..4096
+    ns = -390.9 + 17.572*N  (R^2=0.9898)
+    base_gas=1, per_lane_gas=1.0125
+    @N=1024: 17603 ns -> 1014 gas
+
+  MUL (mod): 33 pts, N=4..4096
+    ns = -302.3 + 21.345*N  (R^2=0.9984)
+    base_gas=1, per_lane_gas=1.2299
+    @N=1024: 21555 ns -> 1242 gas
+
+  SUB (mod): 33 pts, N=4..4096
+    ns = -1716.6 + 28.785*N  (R^2=0.9915)
+    base_gas=1, per_lane_gas=1.6586
+    @N=1024: 27759 ns -> 1599 gas
+
+======================================================================
+  Worst-case = SLOWEST op at N=1024
+======================================================================
+  SUB_mod                  27759 ns   1599 gas  <-- WORST CASE
+  MUL_mod                  21555 ns   1242 gas
+  DOT_nomod                17603 ns   1014 gas
+  ADD_nomod                17049 ns    982 gas
+
+======================================================================
+  Go code
+======================================================================
+
+// RequiredGas for VECOP precompile.
+// Anchored on ecrecover: 3000 gas / 62479 ns = 0.048016 gas/ns
+// Worst-case op: SUB_mod (margin 120%)
+func (v *vecOpPrecompile) RequiredGas(input []byte) uint64 {
+    const (
+        headerLen  = 160
+        baseGas    = 1
+        perLaneGas = 2  // 1.6586 gas/lane
+    )
+    if len(input) <= headerLen {
+        return baseGas
+    }
+    nLanes := uint64(len(input) - headerLen) / 4
+    return baseGas + nLanes * perLaneGas
+}
+
+  // Per-op breakdown:
+  //   SUB_mod               base=   1  perLane=2
+  //   MUL_mod               base=   1  perLane=1
+  //   DOT_nomod             base=   1  perLane=1
+  //   ADD_nomod             base=   1  perLane=1
+
+======================================================================
+  Gas table (SUB_mod)
+======================================================================
+       N   lanes      gas         ns   vs ecrecover
+       4       8       17      -1601         0.006x
+       8      16       33      -1486         0.011x
+      16      32       65      -1256         0.022x
+      32      64      129       -796         0.043x
+      64     128      257        126         0.086x
+     128     256      513       1968         0.171x
+     256     512     1025       5652         0.342x
+     512    1024     2049      13021         0.683x
+    1024    2048     4097      27759         1.366x
+    2048    4096     8193      57235         2.731x
+    4096    8192    16385     116187         5.462x
+
+  Cross-check N=1024:
+    VECOP:      4097 gas / 27759 ns
+    ecrecover:  3000 gas / 62479 ns
+    time ratio: 0.444x, gas ratio: 1.366x
+    OK
