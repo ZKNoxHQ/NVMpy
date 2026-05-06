@@ -9,11 +9,15 @@ Both implement the same 9-operation spec (ADD, SUB, MUL, DOT, PERMUTE, WHERE, RE
 
 At the signature level, NVMpy accelerates a full ETHFALCON verification from **1.48M gas (pure Yul)** down to **371K gas (NVMpy precompile)** — a **3.99× end-to-end speedup**.
 
+A **NIST FIPS 205 compliant** variant `ZKNOX_falcon_NVMpy` is also provided (using SHAKE-256 via the precompile at `0x21`). It validates against all 100 official NIST round-3 KAT vectors at **374K gas per verification** — only +0.77% over ETHFALCON, despite being fully NIST-compliant.
+
 ## Quick Start
 
 ```bash
 make help                    # show all targets
 make test_ethfalcon          # full ethfalcon verify bench vs pure-Yul baseline
+make test_falcon             # NIST falcon (SHAKE-256) verify bench, 1 vector
+make test_falcon_nist        # NIST falcon validation on 100 KAT vectors
 make test_precompile         # build geth + precompile, run NTT tests + gas
 make test_opcode             # build geth + opcode, compile Yul NTT, bench
 make test_compare            # build both, cross-check outputs, compare gas
@@ -91,6 +95,72 @@ Two coefficient formats are supported:
 Both formats are exposed through paired APIs (`verify`/`verifyPacked`, `halfMul`/`halfMulPacked`, etc.), letting integrators choose between ABI compatibility and peak gas efficiency.
 
 See **[ETHFALCON_BENCH.md](ETHFALCON_BENCH.md)** for the full measurement table and methodology.
+
+## Falcon-512 NIST Verification Benchmark
+
+`ZKNOX_falcon_NVMpy` is the **NIST FIPS 205 compliant** variant: it uses SHAKE-256 (FIPS 202) for the hash-to-point step, exactly as required by the NIST specification. The hash-to-point XOF is delegated to the NVMpy SHAKE-256 precompile at address `0x21`, while the NTT continues to use the VECOP precompile at `0x20`.
+
+The contract is a drop-in replacement for the pure-Yul `ZKNOX_falcon` from the [falcon repo](https://github.com/ZKNoxHQ/falcon) with identical external ABI: `verify(bytes message, bytes salt, uint256[] s2, uint256[] ntth)`.
+
+### NIST KAT compliance
+
+**Validated against the official NIST round-3 KAT submission**:
+
+```bash
+./test_falcon_nist_kat.sh ~/go-ethereum 100
+# 🎯 NIST FIPS 205 compliance: ALL 100/100 vectors validated
+```
+
+Every signature in `falcon512-KAT.rsp` (100 vectors covering message lengths from 33 to ~1700 bytes) verifies correctly through `ZKNOX_falcon_NVMpy`, with bit-exact equivalence to the reference pure-Yul `ZKNOX_falcon`.
+
+### Reproducing
+
+```bash
+# Quick: single vector validation + gas bench
+./test_falcon_nvmpy.sh ~/go-ethereum
+
+# Full: 100 NIST KAT vectors (~5–7 min)
+./test_falcon_nist_kat.sh ~/go-ethereum 100
+```
+
+Both scripts require both precompiles installed in geth — easiest is to first run `test_ethfalcon_nvmpy.sh` (installs VECOP 0x20), then `test_falcon_nvmpy.sh` (adds SHAKE-256 0x21), then `test_falcon_nist_kat.sh` for full validation.
+
+### Results
+
+#### End-to-end verification
+
+| Verifier | Execution gas | Notes |
+|---|---|---|
+| `ZKNOX_falcon_NVMpy.verify` | **373,632** | NIST FIPS 205 |
+| ETHFALCON `ZKNOX_ethfalcon_NVMpy.verify` (for reference) | 370,790 | Keccak-CTR variant |
+
+The NIST overhead is **+2,842 gas (+0.77%)** vs the gas-optimized ETHFALCON variant. With the SHAKE-256 precompile available, NIST compliance has effectively no gas cost.
+
+vs the estimated baseline `ZKNOX_falcon` pure-Yul (~2.2M gas: 1.48M for the falcon core + ~800K for SHAKE-256 in pure Solidity per the SHAKE-256 EIP draft), `ZKNOX_falcon_NVMpy` delivers approximately a **6× speedup**.
+
+#### Component costs
+
+| Component | Gas | Notes |
+|---|---|---|
+| `_hashToPointNIST_inline` kernel | ~97,000 | SHAKE-256 + 1024 rejection-sampling iterations |
+| HALFMUL kernel (NTT × NTT × iNTT) | 71,587 | shared with ETHFALCON, identical |
+| `_normalize` (1024 iter, pure EVM) | ~20,000 | hashed-s2*pubkey + ‖s2‖² check |
+
+### Architecture
+
+`ZKNOX_falcon_NVMpy` differs from `ZKNOX_ethfalcon_NVMpy` only in the hash-to-point implementation:
+
+| | ETHFALCON | Falcon NIST |
+|---|---|---|
+| Hash-to-point XOF | Keccak-CTR (native SHA3 opcode) | SHAKE-256 (precompile 0x21) |
+| NTT precompile | 0x20 | 0x20 (same) |
+| HALFMUL pipeline | identical | identical |
+| Normalize | identical | identical |
+| External ABI | matches `ZKNOX_ethfalcon` | matches `ZKNOX_falcon` |
+
+Both are NVMpy-accelerated; the choice between them comes down to whether NIST FIPS 205 compliance is required.
+
+See **[FALCON_BENCH.md](FALCON_BENCH.md)** for the full table and methodology.
 
 ## Precompile Specification
 
@@ -220,7 +290,11 @@ NVMpy/
 ├── README.md
 ├── BENCHMARKS.md                        ← raw kernel benchmark tables
 ├── ETHFALCON_BENCH.md                   ← ethfalcon end-to-end benchmark
+├── FALCON_BENCH.md                      ← Falcon NIST end-to-end benchmark
 ├── test_ethfalcon_nvmpy.sh              ← full ethfalcon bench harness
+├── test_falcon_nvmpy.sh                 ← falcon NIST single-vector validation
+├── test_falcon_nist_kat.sh              ← falcon NIST 100-vector KAT validation
+├── test_h2p_nist.sh                     ← isolated hashToPointNIST validation
 ├── calibrate.sh                         ← benchmark kernel → generate gas table
 ├── gen_default_gas.sh                   ← create default gas table if absent
 │
@@ -242,16 +316,25 @@ NVMpy/
 │
 ├── solidity/                            ← Foundry project (precompile path)
 │   ├── src/
-│   │   ├── ZKNOX_ethfalcon_NVMpy.sol         ★ full ETHFALCON verifier (371K gas)
+│   │   ├── ZKNOX_ethfalcon_NVMpy.sol         ★ ETHFALCON verifier (371K gas, Keccak-CTR)
 │   │   ├── ZKNOX_NTT_NVMpy_Fast.sol           abstract: NTT primitives on packed u32
 │   │   ├── ZKNOX_HashToPoint_NVMpy.sol        standalone Keccak-CTR XOF helper
 │   │   ├── FalconNTT_Fwd.sol                  low-level NTT forward bench contract
 │   │   ├── FalconNTT_Inv.sol                  low-level NTT inverse bench contract
 │   │   ├── FalconNTT_Packed.sol               test harness + hash cross-check
 │   │   ├── FalconNTT_Yul.sol                  reference: pure Yul (427K gas)
-│   │   └── baseline/                          pure-Yul ZKNOX_ethfalcon (comparison)
+│   │   ├── falcon_nist/
+│   │   │   ├── ZKNOX_falcon_NVMpy.sol         ★ NIST-compliant verifier (374K gas, SHAKE-256)
+│   │   │   └── ZKNOX_HashToPoint_NIST_NVMpy.sol  standalone hashToPointNIST helper
+│   │   └── baseline/                          pure-Yul references for comparison
+│   │       ├── ZKNOX_ethfalcon_baseline.sol     baseline ETHFALCON (1.48M gas)
+│   │       ├── ZKNOX_NTT_falcon.sol             NTT helpers
+│   │       ├── ZKNOX_falcon_encodings.sol       decompress_KAT (used by KAT wrapper)
+│   │       └── ...                              dependencies
 │   └── test/
-│       └── ZKNOX_ethfalcon_NVMpy.t.sol        testVerify wrapper for bench script
+│       ├── ZKNOX_ethfalcon_NVMpy.t.sol         ETHFALCON test wrapper
+│       ├── ZKNOX_falcon_NVMpy.t.sol            NIST single-vector test wrapper
+│       └── ZKNOX_falcon_NVMpy_KATWrapper.sol   NIST 100-vector KAT decompression + verify
 │
 ├── solidity2/                           ← opcode NTT (pure Yul, solc --strict-assembly)
 │   └── src/
@@ -260,7 +343,10 @@ NVMpy/
 │
 ├── falcon_port/                         ← Python cross-check + test vectors
 │   ├── crosscheck_all.py                10-stage algebraic regression
-│   ├── test_vectors_all.json            5 KAT signatures (h, salt, s2, ntth, hashed)
+│   ├── test_vectors_all.json            5 ETHFALCON KAT signatures
+│   ├── test_vectors_nist_h2p.json       5 NIST hash-to-point vectors
+│   ├── test_vectors_nist_falcon.json    1 NIST KAT vector (single-vec test)
+│   ├── falcon512-KAT.rsp                NIST round-3 KAT submission (100 vectors)
 │   └── falcon_twiddles_{fwd,inv}.hex    precomputed NTT twiddles
 │
 ├── SHAKE/                               ← SHAKE-256 precompile (0x21) — separate EIP

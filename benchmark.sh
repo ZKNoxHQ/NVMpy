@@ -57,8 +57,8 @@ if [ -f "$VMDIR/vecop_avx2.c" ]; then
     rm -f "$VMDIR/precompile_fast.c" "$VMDIR/precompile_fast.h"
     info "Updated vecop_avx2.c/h, patched wrapper include"
 else
-    cp "$SCRIPT_DIR/precompile/precompile_fast.c" "$VMDIR/"
-    cp "$SCRIPT_DIR/precompile/precompile_fast.h" "$VMDIR/"
+    cp "$SCRIPT_DIR/precompile/precompile_fast.c" "$VMDIR/vecop_avx2.c"
+    cp "$SCRIPT_DIR/precompile/precompile_fast.h" "$VMDIR/vecop_avx2.h"
     info "Installed precompile_fast.c/h"
 fi
 

@@ -74,10 +74,9 @@ git checkout params/protocol_params.go 2>/dev/null || true
 
 # AVX2: install C kernel; otherwise remove it
 if echo "$VECOP_GO_TAGS" | grep -q vecop_avx2; then
-    cp "$SCRIPT_DIR/precompile/precompile_fast.c" "$VMDIR/"
-    cp "$SCRIPT_DIR/precompile/precompile_fast.h" "$VMDIR/"
+    cp "$SCRIPT_DIR/precompile/precompile_fast.c" "$VMDIR/vecop_avx2.c"
+    cp "$SCRIPT_DIR/precompile/precompile_fast.h" "$VMDIR/vecop_avx2.h"
     cp "$SCRIPT_DIR/precompile/contracts_vecop_ckernel.go" "$VMDIR/"
-    rm -f "$VMDIR/vecop_avx2.c" "$VMDIR/vecop_avx2.h"
     info "AVX2 kernel installed"
 else
     rm -f "$VMDIR/vecop_avx2.c" "$VMDIR/vecop_avx2.h"
