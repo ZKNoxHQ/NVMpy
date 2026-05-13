@@ -59,7 +59,7 @@ therefore approximately **6×**.
 ### Single vector quick-check
 
 ```bash
-./test_falcon_nvmpy.sh ~/go-ethereum
+make test_falcon
 ```
 
 Validates a single KAT vector (extracted from `falconKATS.t.sol`) and
@@ -68,7 +68,7 @@ benchmarks the verifier.
 ### Full NIST KAT validation (100 vectors)
 
 ```bash
-./test_falcon_nist_kat.sh ~/go-ethereum 100
+make test_falcon_nist
 ```
 
 Parses the official `falcon512-KAT.rsp` (round 3 NIST submission), invokes
@@ -145,7 +145,7 @@ vectors is the strongest evidence of correctness.
 ```
 solidity/src/
   falcon_nist/
-    ZKNOX_falcon_NVMpy.sol           ★ NIST-compliant verifier (16,231 bytes)
+    ZKNOX_falcon_NVMpy.sol             ★ NIST-compliant verifier (16,231 bytes)
     ZKNOX_HashToPoint_NIST_NVMpy.sol   standalone hashToPointNIST helper
   baseline/
     ZKNOX_falcon_encodings.sol         decompress_KAT (from falcon repo)
@@ -153,13 +153,14 @@ solidity/src/
 
 solidity/test/
   ZKNOX_falcon_NVMpy.t.sol             single-vector test wrapper
-  ZKNOX_falcon_NVMpy_KATWrapper.sol    full KAT decompression + verify
 
-falcon_port/
+kat/
   falcon512-KAT.rsp                    NIST round 3 KAT (100 vectors)
   test_vectors_nist_falcon.json        single vector for quick test
+  ZKNOX_falcon_NVMpy_KATWrapper.sol    full KAT decompression + verify
 
-test_falcon_nvmpy.sh                   single vector validation + bench
-test_falcon_nist_kat.sh                full 100-vector NIST KAT validation
-test_h2p_nist.sh                       isolated hashToPointNIST validation
+scripts/
+  test_falcon_nvmpy.sh                 single vector validation + bench
+  test_falcon_nist_kat.sh              full 100-vector NIST KAT validation
+  test_h2p_nist.sh                     isolated hashToPointNIST validation
 ```

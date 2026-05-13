@@ -1,7 +1,0 @@
-go: downloading github.com/decred/dcrd/dcrec/secp256k1/v4 v4.0.1
-# github.com/ethereum/go-ethereum/core/vm [github.com/ethereum/go-ethereum/core/vm.test]
-core/vm/jump_table.go:136:16: undefined: opVecop
-core/vm/jump_table.go:137:16: undefined: gasVecop
-core/vm/jump_table.go:141:16: undefined: memoryVecop
-FAIL	github.com/ethereum/go-ethereum/core/vm [build failed]
-FAIL

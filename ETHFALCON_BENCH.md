@@ -61,15 +61,16 @@ vector 0 sample for isolated components.
 
 ```
 solidity/src/
-  ZKNOX_NTT_NVMpy_Fast.sol        # abstract, NTT primitives on packed u32 BE
-  ZKNOX_HashToPoint_NVMpy.sol     # standalone Keccak-CTR XOF helper
-  ZKNOX_ethfalcon_NVMpy.sol       # verifier, 15,940 bytes of bytecode
+  ethfalcon/
+    ZKNOX_NTT_NVMpy_Fast.sol       # abstract, NTT primitives on packed u32 BE
+    ZKNOX_HashToPoint_NVMpy.sol    # standalone Keccak-CTR XOF helper
+    ZKNOX_ethfalcon_NVMpy.sol      # verifier, 15,940 bytes of bytecode
   baseline/                        # pure-Yul ZKNOX_ethfalcon reference
 ```
 
 ## Reproducing
 
 ```bash
-./test_ethfalcon_nvmpy.sh ~/go-ethereum
+make test_ethfalcon
 ```
 

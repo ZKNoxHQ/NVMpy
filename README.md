@@ -37,7 +37,7 @@ The full signature-verification pipeline (hash-to-point + HALFMUL + normalize) h
 
 ```bash
 # Requires: geth source tree at ~/go-ethereum, forge, cast, jq, python3
-./test_ethfalcon_nvmpy.sh ~/go-ethereum
+make test_ethfalcon
 ```
 
 This script (12 passing tests):
@@ -107,7 +107,7 @@ The contract is a drop-in replacement for the pure-Yul `ZKNOX_falcon` from the [
 **Validated against the official NIST round-3 KAT submission**:
 
 ```bash
-./test_falcon_nist_kat.sh ~/go-ethereum 100
+make test_falcon_nist
 # 🎯 NIST FIPS 205 compliance: ALL 100/100 vectors validated
 ```
 
@@ -117,13 +117,13 @@ Every signature in `falcon512-KAT.rsp` (100 vectors covering message lengths fro
 
 ```bash
 # Quick: single vector validation + gas bench
-./test_falcon_nvmpy.sh ~/go-ethereum
+make test_falcon
 
 # Full: 100 NIST KAT vectors (~5–7 min)
-./test_falcon_nist_kat.sh ~/go-ethereum 100
+make test_falcon_nist
 ```
 
-Both scripts require both precompiles installed in geth — easiest is to first run `test_ethfalcon_nvmpy.sh` (installs VECOP 0x20), then `test_falcon_nvmpy.sh` (adds SHAKE-256 0x21), then `test_falcon_nist_kat.sh` for full validation.
+Both scripts require both precompiles installed in geth — easiest is to first run `make test_ethfalcon` (installs VECOP 0x20), then `make test_falcon` (adds SHAKE-256 0x21), then `make test_falcon_nist` for full validation.
 
 ### Results
 
@@ -214,6 +214,24 @@ See **[FALCON_BENCH.md](FALCON_BENCH.md)** for the full table and methodology.
 
 Gas is determined by a per-operation, per-size lookup table. Default: `50 + N`. After `make calibrate`, costs are anchored to ecrecover (3000 gas) and reflect actual C/AVX2 kernel performance.
 
+
+## Dilithium NTT (FIPS 204)
+
+`DilithiumNTT_Packed` provides the Dilithium signature scheme's NTT (N=256, q=8380417, ZETA=1753) accelerated by the VECOP precompile. Cross-validated bit-exact against a Python reference, against the pure-Yul `DilithiumNTT_Yul`, and against textbook FIPS 204 algorithm 35/36.
+
+| NTT | Pure Yul | VECOP | Speedup |
+|---|---|---|---|
+| Forward | 196,753 | **12,046** | **16.33×** |
+| Inverse | 215,199 | **12,037** | **17.88×** |
+
+Same OPT 1 / OPT 2 / OPT 3 optimizations as Falcon, scaled to N=256 / LOGN=8. n_inv fusion (`[0x7f6021, 0xb662]`) at s=7. Buffer: 8,384 bytes.
+
+```bash
+make test_dilithium    # 15/15 tests, hash cross-checked against Python reference
+```
+
+See **[BENCHMARKS.md](BENCHMARKS.md)** for details.
+
 ## Falcon-512 NTT (low-level)
 
 ### Per-layer flow (5 precompile calls)
@@ -288,74 +306,110 @@ Full kernel benchmarks: **[BENCHMARKS.md](BENCHMARKS.md)** · Ethfalcon end-to-e
 NVMpy/
 ├── Makefile
 ├── README.md
+├── PROGRESS.md                          ← session notes, API invariants
 ├── BENCHMARKS.md                        ← raw kernel benchmark tables
 ├── ETHFALCON_BENCH.md                   ← ethfalcon end-to-end benchmark
 ├── FALCON_BENCH.md                      ← Falcon NIST end-to-end benchmark
-├── test_ethfalcon_nvmpy.sh              ← full ethfalcon bench harness
-├── test_falcon_nvmpy.sh                 ← falcon NIST single-vector validation
-├── test_falcon_nist_kat.sh              ← falcon NIST 100-vector KAT validation
-├── test_h2p_nist.sh                     ← isolated hashToPointNIST validation
-├── calibrate.sh                         ← benchmark kernel → generate gas table
-├── gen_default_gas.sh                   ← create default gas table if absent
+├── OPTIMIZATIONS.md                     ← OPT 1/2/3 design notes
+├── nvmpy_env.sh                         ← AVX2 detection, env vars
 │
-├── EIPs/
+├── eips/
 │   ├── eip-nvmpy.md                     ← NVMpy precompile EIP draft
 │   └── eip-shake256.md                  ← SHAKE-256 precompile EIP draft
 │
-├── precompile/                          ← Go/C kernel (shared by precompile + opcode)
-│   ├── contracts_vecop.go               9 ops, pure Go, 128B header, N output
-│   ├── contracts_vecop_run.go           build-tag dispatch
-│   ├── contracts_vecop_ckernel.go       CGO bridge to C/AVX2
-│   ├── instructions_vecop.go            opcode handler
+├── precompile/                          ← Go/C kernel (production VECOP 0x20)
+│   ├── contracts_vecop.go               parser (96-byte header) + Go ref kernel
+│   ├── contracts_vecop_run.go           Run wrapper (!vecop_avx2 build tag)
+│   ├── contracts_vecop_run_avx2.go      Run wrapper (vecop_avx2 build tag)
+│   ├── contracts_vecop_ckernel.go       CGO bindings → vecop_simple
+│   ├── vecop_gas_table.go               gas lookup table
 │   ├── precompile_fast.c                AVX2 kernel (Barrett reduction)
-│   ├── precompile_fast.h                C header
-│   ├── nvmpy_ntt_test.c                 standalone C NTT test (8 algebraic tests)
-│   ├── contracts_vecop_ntt_test.go      Go NTT roundtrip (10 seeds)
-│   ├── contracts_vecop_bench_test.go    Go kernel benchmarks
-│   └── contracts_vecop_cbench_test.go   C/AVX2 kernel benchmarks
+│   ├── precompile_fast.h
+│   ├── tests/                           Go + C unit/bench tests
+│   └── calibration/                     gas calibration scripts
+│
+├── opcode/                              ← OPCODE 0x4c path (alternative)
+│   ├── instructions_vecop.go            opcode handler
+│   ├── precompile_fast.c                C kernel (opcode variant with scatter)
+│   ├── precompile_fast.h
+│   ├── integrate_vecop.sh               geth integration script
+│   └── solidity/
+│       ├── FalconNTT_Fwd_Opcode.yul     forward NTT via verbatim 0x4c
+│       └── FalconNTT_Inv_Opcode.yul     inverse NTT via verbatim 0x4c
+│
+├── shake/                               ← SHAKE-256 precompile (0x21)
+│   ├── contracts_shake.go
+│   ├── shake_avx2.c
+│   └── ...
 │
 ├── solidity/                            ← Foundry project (precompile path)
 │   ├── src/
-│   │   ├── ZKNOX_ethfalcon_NVMpy.sol         ★ ETHFALCON verifier (371K gas, Keccak-CTR)
-│   │   ├── ZKNOX_NTT_NVMpy_Fast.sol           abstract: NTT primitives on packed u32
-│   │   ├── ZKNOX_HashToPoint_NVMpy.sol        standalone Keccak-CTR XOF helper
-│   │   ├── FalconNTT_Fwd.sol                  low-level NTT forward bench contract
-│   │   ├── FalconNTT_Inv.sol                  low-level NTT inverse bench contract
-│   │   ├── FalconNTT_Packed.sol               test harness + hash cross-check
-│   │   ├── FalconNTT_Yul.sol                  reference: pure Yul (427K gas)
-│   │   ├── falcon_nist/
-│   │   │   ├── ZKNOX_falcon_NVMpy.sol         ★ NIST-compliant verifier (374K gas, SHAKE-256)
-│   │   │   └── ZKNOX_HashToPoint_NIST_NVMpy.sol  standalone hashToPointNIST helper
-│   │   └── baseline/                          pure-Yul references for comparison
-│   │       ├── ZKNOX_ethfalcon_baseline.sol     baseline ETHFALCON (1.48M gas)
-│   │       ├── ZKNOX_NTT_falcon.sol             NTT helpers
-│   │       ├── ZKNOX_falcon_encodings.sol       decompress_KAT (used by KAT wrapper)
-│   │       └── ...                              dependencies
-│   └── test/
-│       ├── ZKNOX_ethfalcon_NVMpy.t.sol         ETHFALCON test wrapper
-│       ├── ZKNOX_falcon_NVMpy.t.sol            NIST single-vector test wrapper
-│       └── ZKNOX_falcon_NVMpy_KATWrapper.sol   NIST 100-vector KAT decompression + verify
+│   │   ├── falcon/                      Falcon NTT contracts (N=512, q=12289)
+│   │   │   ├── FalconNTT_Fwd.sol
+│   │   │   ├── FalconNTT_Inv.sol
+│   │   │   ├── FalconNTT_Packed.sol
+│   │   │   └── FalconNTT_Yul.sol        reference: pure Yul (427K gas)
+│   │   ├── dilithium/                   Dilithium NTT contracts (N=256, q=8380417)
+│   │   │   ├── DilithiumNTT_Fwd.sol
+│   │   │   ├── DilithiumNTT_Inv.sol
+│   │   │   ├── DilithiumNTT_Packed.sol
+│   │   │   └── DilithiumNTT_Yul.sol
+│   │   ├── ethfalcon/                   ETHFALCON verifier (371K gas, Keccak-CTR)
+│   │   │   ├── ZKNOX_ethfalcon_NVMpy.sol
+│   │   │   ├── ZKNOX_HashToPoint_NVMpy.sol
+│   │   │   └── ZKNOX_NTT_NVMpy_Fast.sol
+│   │   ├── falcon_nist/                 NIST FIPS 205 verifier (374K gas, SHAKE-256)
+│   │   │   ├── ZKNOX_falcon_NVMpy.sol
+│   │   │   └── ZKNOX_HashToPoint_NIST_NVMpy.sol
+│   │   ├── baseline/                    pure-Yul references
+│   │   │   └── ZKNOX_*.sol
+│   │   └── debug/                       test instrumentation contracts
+│   │       ├── CompareVecopYul.sol
+│   │       ├── SingleVecopCall.sol
+│   │       ├── VecOpBench.sol
+│   │       └── Chain8.sol
+│   └── test/                            foundry .t.sol tests
+│       ├── DilithiumPackedBench.t.sol
+│       ├── ZKNOX_ethfalcon_NVMpy.t.sol
+│       ├── ZKNOX_falcon_NVMpy.t.sol
+│       └── ZKNOX_falcon_NVMpy_KATWrapper.sol
 │
-├── solidity2/                           ← opcode NTT (pure Yul, solc --strict-assembly)
-│   └── src/
-│       ├── FalconNTT_Fwd_Opcode.yul          forward NTT via verbatim 0x4c
-│       └── FalconNTT_Inv_Opcode.yul          inverse NTT via verbatim 0x4c
+├── reference/                           ← Python NTT references & test vector generators
+│   ├── ntt_reference.py
+│   ├── ntt_numpy_crosscheck.py
+│   ├── ntt_optimized_check.py
+│   └── falcon_port/                     scripts for regenerating Falcon tables
 │
-├── falcon_port/                         ← Python cross-check + test vectors
-│   ├── crosscheck_all.py                10-stage algebraic regression
+├── kat/                                 ← Known-Answer Test vectors
+│   ├── falcon512-KAT.rsp                NIST round-3 KAT submission (100 vectors)
 │   ├── test_vectors_all.json            5 ETHFALCON KAT signatures
 │   ├── test_vectors_nist_h2p.json       5 NIST hash-to-point vectors
 │   ├── test_vectors_nist_falcon.json    1 NIST KAT vector (single-vec test)
-│   ├── falcon512-KAT.rsp                NIST round-3 KAT submission (100 vectors)
-│   └── falcon_twiddles_{fwd,inv}.hex    precomputed NTT twiddles
+│   ├── ZKNOX_falcon_NVMpy_KATWrapper.sol
+│   └── ZKNOX_falcon_encodings.sol       decompress_KAT (from falcon repo)
 │
-├── SHAKE/                               ← SHAKE-256 precompile (0x21) — separate EIP
-│
-├── test_precompile.sh                   ← low-level NTT precompile test
-├── test_opcode.sh                       ← low-level NTT opcode test
-├── test_compare.sh                      ← cross-check both paths
-└── benchmark.sh                         ← raw C/Go kernel benchmarks
+└── scripts/                             ← test_*.sh / bench_*.sh / run_*.sh
+    ├── test_precompile.sh               Falcon NTT via precompile 0x20
+    ├── test_dilithium.sh                Dilithium NTT via precompile 0x20
+    ├── test_opcode.sh                   Falcon NTT via opcode 0x4c
+    ├── test_compare.sh                  precompile vs opcode cross-check
+    ├── test_ethfalcon_nvmpy.sh          ETHFALCON full verifier
+    ├── test_falcon_nvmpy.sh             Falcon NIST single vector
+    ├── test_falcon_nist_kat.sh          Falcon NIST 100 KAT vectors
+    ├── benchmark.sh                     raw kernel benchmarks
+    ├── calibrate.sh                     gas calibration
+    └── ...
 ```
+
+## VECOP API (production format)
+
+- **Header**: 96 bytes = `[opFlag(32) | mod/parameter(32) | inIndexBit(32)]`
+- **Input**: 8×N bytes (2N lanes × 4 bytes BE) following the header
+- **Output**: 4×N bytes (N entries × 4 bytes BE)
+- **N derivation**: `N = (input_length - 96) / 8`
+
+No outBit field — output uses identity gather (outBit = log2(N) implicit). For NTT butterflies, the caller assembles the final layout via STACK calls.
+
 
 ## Prerequisites
 

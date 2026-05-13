@@ -199,13 +199,13 @@ echo ""
 echo "-- Step 4 : Copy core/vm/instructions_vecop.go --"
 
 PARENT_DIR="$(dirname "$SCRIPT_DIR")"
-if [ -f "$PARENT_DIR/precompile/instructions_vecop.go" ]; then
-    cp "$PARENT_DIR/precompile/instructions_vecop.go" "$GETH_DIR/core/vm/"
+if [ -f "$PARENT_DIR/opcode/instructions_vecop.go" ]; then
+    cp "$PARENT_DIR/opcode/instructions_vecop.go" "$GETH_DIR/core/vm/"
     # Fix include path if needed
     sed -i 's/precompile_fast.h/vecop_avx2.h/' "$GETH_DIR/core/vm/instructions_vecop.go"
     echo "   core/vm/instructions_vecop.go  OK"
 else
-    echo "   ERROR: precompile/instructions_vecop.go not found"
+    echo "   ERROR: opcode/instructions_vecop.go not found"
     exit 1
 fi
 # ── Step 5 : Wire into jump table ─────────────────────────────────────────────

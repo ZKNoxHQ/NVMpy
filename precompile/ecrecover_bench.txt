@@ -1,9 +1,0 @@
-goos: linux
-goarch: amd64
-pkg: github.com/ethereum/go-ethereum/core/vm
-cpu: 13th Gen Intel(R) Core(TM) i7-1370P
-BenchmarkPrecompiledEcrecover/-Gas=3000-20         	   46279	     52952 ns/op	      3000 gas/op	        56.65 mgas/s	     353 B/op	       7 allocs/op
-BenchmarkPrecompiledEcrecover/-Gas=3000-20         	   44329	     54349 ns/op	      3000 gas/op	        55.19 mgas/s	     353 B/op	       7 allocs/op
-BenchmarkPrecompiledEcrecover/-Gas=3000-20         	   42769	     55473 ns/op	      3000 gas/op	        54.07 mgas/s	     353 B/op	       7 allocs/op
-PASS
-ok  	github.com/ethereum/go-ethereum/core/vm	19.224s

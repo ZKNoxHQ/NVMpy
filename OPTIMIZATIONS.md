@@ -6,7 +6,7 @@ untouched; these changes are purely in the caller-side Solidity glue.
 
 All three optimizations are **verified equivalent** to the canonical
 reference in `ntt_reference.py` on 20 random polynomials plus edge cases.
-Run `python3 ntt_optimized_check.py` to re-verify.
+Run `python3 reference/ntt_optimized_check.py` to re-verify.
 
 ---
 
@@ -193,7 +193,7 @@ existing NTT contracts.
 ## Verification
 
 ```bash
-$ python3 ntt_optimized_check.py
+$ python3 reference/ntt_optimized_check.py
 
 ═══ NVMpy Optimized NTT — Cross-check vs reference ═══
   FUSED s=8 compact twiddles: [12265, 10918]    ✓
@@ -211,7 +211,7 @@ All three optimizations preserve semantics exactly.
 ## Portability to the opcode path (0x4c)
 
 The same three optimizations were reviewed for the native VECOP opcode
-in `solidity2/src/FalconNTT_{Fwd,Inv}_Opcode.yul`. Results:
+in `opcode/solidity/FalconNTT_{Fwd,Inv}_Opcode.yul`. Results:
 
 ### OPT 1 — Persistent data layout
 **Not applicable.** The opcode path has no precompile header to copy
@@ -260,3 +260,25 @@ not projected.
 
 The only net-positive optimization on the opcode path is OPT 2 (fused
 n⁻¹ scaling), which applies only to the inverse.
+
+---
+
+## Applied to Dilithium NTT (FIPS 204)
+
+All three optimizations (OPT 1, OPT 2, OPT 3) port directly to the Dilithium
+NTT contracts (`DilithiumNTT_Fwd.sol`, `DilithiumNTT_Inv.sol`), scaled for
+N=256, q=8380417, LOGN=8:
+
+- **OPT 1**: data persistent at `B+2144`, buffer = 8,384 bytes (vs 14,720 for Falcon N=512)
+- **OPT 2**: fused twiddle at s=7 = `[n_inv, n_inv × INV_PSI_REV[1] mod q]` = `[0x7f6021, 0xb662]`
+  where `n_inv = pow(256, q-2, 8380417) = 8347681`
+- **OPT 3**: at s=7 (first layer fwd / last layer inv), STACK(K=2, block=128) is identity → ADD/SUB write directly to data halves
+
+Verified bit-exact against textbook NTT (5 random roundtrips + Dirac delta + convolution + Python reference hash `0x6965470e3251...`).
+
+| NTT | Pure Yul | VECOP | Speedup |
+|---|---|---|---|
+| Forward | 196,753 | **12,046** | **16.33×** |
+| Inverse | 215,199 | **12,037** | **17.88×** |
+
+Smaller speedup vs Falcon (~22× on the larger N=512) because of staticcall amortization: each Dilithium NTT uses 5×8 = 40 staticcalls (vs 5×9 = 45 for Falcon), but each call processes only N=256 lanes (vs 512), so the relative overhead of header construction and call frame is larger.

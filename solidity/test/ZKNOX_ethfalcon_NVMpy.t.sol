@@ -2,7 +2,7 @@
 // Copyright (C) 2025-2026 - ZKNOX
 pragma solidity ^0.8.25;
 
-import "../src/ZKNOX_ethfalcon_NVMpy.sol";
+import "../src/ethfalcon/ZKNOX_ethfalcon_NVMpy.sol";
 
 // Cross-check harness for the NVMpy-accelerated ethfalcon verifier.
 // Test vectors are passed via calldata (testVerify), so the test contract

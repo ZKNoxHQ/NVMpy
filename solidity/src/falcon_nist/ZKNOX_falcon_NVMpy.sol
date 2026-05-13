@@ -2,7 +2,7 @@
 // Copyright (C) 2025-2026 - ZKNOX
 pragma solidity ^0.8.25;
 
-import "../ZKNOX_NTT_NVMpy_Fast.sol";
+import "../ethfalcon/ZKNOX_NTT_NVMpy_Fast.sol";
 
 // ZKNOX_falcon_NVMpy — NIST-compliant Falcon-512 signature verifier accelerated
 // by the NVMpy precompile (0x20) and the SHAKE-256 precompile (0x21).
