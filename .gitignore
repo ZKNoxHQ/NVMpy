@@ -1,0 +1,22 @@
+# Build artifacts
+out/
+cache/
+__pycache__/
+*.pyc
+
+# Bench outputs (regeneratable)
+*_bench.txt
+calibration_*.txt
+vecop_calib.txt
+bench_*.txt
+geth_report.txt
+
+# Backups
+*.zip
+*.bak
+*_back.*
+
+# IDE
+.vscode/
+.idea/
+
