@@ -1,0 +1,6 @@
+[submodule "solidity/lib/sstore2"]
+	path = solidity/lib/sstore2
+	url = https://github.com/0xsequence/sstore2
+[submodule "solidity/lib/forge-std"]
+	path = solidity/lib/forge-std
+	url = https://github.com/foundry-rs/forge-std

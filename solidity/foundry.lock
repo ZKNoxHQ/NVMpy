@@ -1,0 +1,11 @@
+{
+  "lib/forge-std": {
+    "tag": {
+      "name": "v1.16.1",
+      "rev": "620536fa5277db4e3fd46772d5cbc1ea0696fb43"
+    }
+  },
+  "lib/sstore2": {
+    "rev": "0a28fe61b6e81de9a05b462a24b9f4ba8c70d5b7"
+  }
+}
