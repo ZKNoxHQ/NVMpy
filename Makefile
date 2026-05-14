@@ -3,8 +3,8 @@
 #
 # Targets:
 #   make test_ethfalcon   — full ETHFALCON verify bench vs pure-Yul baseline
-#   make test_precompile  — build geth + precompile (0x20), run Falcon NTT tests
-#   make test_dilithium   — build geth + precompile (0x20), run Dilithium NTT tests
+#   make test_falcon_ntt  — build geth + precompile (0x20), run Falcon NTT tests
+#   make test_dilithium_ntt   — build geth + precompile (0x20), run Dilithium NTT tests
 #   make test_opcode      — build geth + opcode (0x4c), compile Yul NTT, bench
 #   make test_compare     — build both, compare gas side by side
 #   make test_reshapentt  — test reshape NTT algebraic properties
@@ -31,7 +31,7 @@ else
 endif
 export VECOP_GO_TAGS
 
-.PHONY: all _ensure_gas_table test_ethfalcon test_falcon test_falcon_nist test_precompile test_dilithium test_opcode test_compare test_reshapentt bench calibrate gasview shake shake_bench clean help
+.PHONY: all _ensure_gas_table test_ethfalcon test_falcon test_falcon_nist test_falcon_ntt test_dilithium_ntt test_dilithium_nist bench_dilithium_nist bench_dilithium_baseline test_opcode test_compare test_reshapentt bench calibrate gasview shake shake_bench clean help
 
 help:
 	@echo ""
@@ -41,8 +41,10 @@ help:
 	@echo "  make test_ethfalcon    Full ETHFALCON verify bench vs pure-Yul baseline"
 	@echo "  make test_falcon       Falcon NIST single-vector validation + bench"
 	@echo "  make test_falcon_nist  Falcon NIST 100-vector KAT validation"
-	@echo "  make test_precompile   Build geth with precompile (0x20), test Falcon NTT"
-	@echo "  make test_dilithium    Build geth with precompile (0x20), test Dilithium NTT"
+	@echo "  make test_falcon_ntt   Build geth with precompile (0x20), test Falcon NTT"
+	@echo "  make test_dilithium_ntt    Build geth with precompile (0x20), test Dilithium NTT"
+	@echo "  make test_dilithium_nist  Dilithium NIST FIPS 204 KAT verification"
+	@echo "  make bench_dilithium_nist bench_dilithium_baseline  Dilithium NIST component-level gas benchmarks"
 	@echo "  make test_opcode       Build geth with opcode (0x4c), compile Yul, bench"
 	@echo "  make test_compare      Build both, compare gas side by side"
 	@echo "  make test_reshapentt   Test reshape NTT algebraic properties + gas"
@@ -69,10 +71,10 @@ all:
 	@echo "  NVMpy : full pipeline (clean → calibrate → all tests)"
 	@echo "════════════════════════════════════════════════════════════════"
 	@echo ""
-	@echo "── [1/13] make clean (geth core/vm + forge artifacts) ──"
+	@echo "── [1/14] make clean (geth core/vm + forge artifacts) ──"
 	@$(MAKE) clean
 	@echo ""
-	@echo "── [2/13] reset geth core/vm to pristine state ──"
+	@echo "── [2/14] reset geth core/vm to pristine state ──"
 	@if [ -d "$(GETH_DIR)/.git" ]; then \
 		echo "  Resetting tracked files in $(GETH_DIR)/core/vm/"; \
 		cd $(GETH_DIR) && git checkout -- core/vm/ 2>/dev/null && git clean -fd core/vm/ 2>/dev/null; \
@@ -85,54 +87,59 @@ all:
 	@pkill -9 geth 2>/dev/null || true
 	@sleep 2
 	@echo ""
-	@echo "── [3/13] make bench (raw kernel benchmarks: Go vs C/AVX2 vs ecrecover) ──"
+	@echo "── [3/14] make bench (raw kernel benchmarks: Go vs C/AVX2 vs ecrecover) ──"
 	@$(MAKE) bench
 	@echo ""
-	@echo "── [4/13] make calibrate (regenerate vecop_gas_table.go from benchmarks) ──"
+	@echo "── [4/14] make calibrate (regenerate vecop_gas_table.go from benchmarks) ──"
 	@$(MAKE) calibrate
 	@echo ""
-	@echo "── [5/13] make gasview (display calibrated gas table) ──"
+	@echo "── [5/14] make gasview (display calibrated gas table) ──"
 	@$(MAKE) gasview
 	@echo ""
-	@echo "── [6/13] make test_precompile (low-level Falcon NTT via precompile 0x20) ──"
-	@pkill -9 geth 2>/dev/null || true
-	@sleep 2
-	@$(MAKE) test_precompile
-	@echo ""
-	@echo "── [7/13] make test_dilithium (low-level Dilithium NTT via precompile 0x20) ──"
-	@pkill -9 geth 2>/dev/null || true
-	@sleep 2
-	@$(MAKE) test_dilithium
-	@echo ""
-	@echo "── [8/13] make test_opcode (low-level NTT via opcode 0x4c) ──"
+	@echo "── [6/14] make test_opcode (low-level NTT via opcode 0x4c) ──"
 	@pkill -9 geth 2>/dev/null || true
 	@sleep 2
 	@$(MAKE) test_opcode
 	@echo ""
-	@echo "── [9/13] make test_compare (precompile vs opcode cross-check) ──"
+	@echo "── [7/14] make test_compare (precompile vs opcode cross-check) ──"
 	@pkill -9 geth 2>/dev/null || true
 	@sleep 2
 	@$(MAKE) test_compare
 	@echo ""
-	@echo "── [10/13] make shake (SHAKE-256 precompile 0x21 standalone tests) ──"
+	@echo "── [8/14] make shake (SHAKE-256 precompile 0x21 standalone tests) ──"
 	@pkill -9 geth 2>/dev/null || true
 	@sleep 2
 	@$(MAKE) shake
 	@echo ""
-	@echo "── [11/13] make test_ethfalcon (full ETHFALCON verifier, 5 KAT vectors) ──"
+	@echo "── [9/14] make test_falcon_ntt (low-level Falcon NTT via precompile 0x20) ──"
+	@pkill -9 geth 2>/dev/null || true
+	@sleep 2
+	@$(MAKE) test_falcon_ntt
+	@echo ""
+	@echo "── [10/14] make test_dilithium_ntt (low-level Dilithium NTT via precompile 0x20) ──"
+	@pkill -9 geth 2>/dev/null || true
+	@sleep 2
+	@$(MAKE) test_dilithium_ntt
+	@echo ""
+	@echo "── [11/14] make test_ethfalcon (full ETHFALCON verifier, 5 KAT vectors) ──"
 	@pkill -9 geth 2>/dev/null || true
 	@sleep 2
 	@$(MAKE) test_ethfalcon
 	@echo ""
-	@echo "── [12/13] make test_falcon (Falcon NIST single-vector validation) ──"
+	@echo "── [12/14] make test_falcon (Falcon NIST single-vector validation) ──"
 	@pkill -9 geth 2>/dev/null || true
 	@sleep 2
 	@$(MAKE) test_falcon
 	@echo ""
-	@echo "── [13/13] make test_falcon_nist (100 NIST KAT vectors) ──"
+	@echo "── [13/14] make test_falcon_nist (100 NIST KAT vectors) ──"
 	@pkill -9 geth 2>/dev/null || true
 	@sleep 2
 	@$(MAKE) test_falcon_nist
+	@echo ""
+	@echo "── [14/14] make test_dilithium_nist (Dilithium NIST FIPS 204 KAT, NVMpy) ──"
+	@pkill -9 geth 2>/dev/null || true
+	@sleep 2
+	@$(MAKE) test_dilithium_nist
 	@echo ""
 	@echo "── cleanup ──"
 	@pkill -9 geth 2>/dev/null || true
@@ -169,11 +176,18 @@ test_falcon: _ensure_gas_table
 test_falcon_nist: _ensure_gas_table
 	@bash scripts/test_falcon_nist_kat.sh $(GETH_DIR) 100
 
-test_precompile: _ensure_gas_table
-	@bash scripts/test_precompile.sh $(GETH_DIR)
+test_falcon_ntt: _ensure_gas_table
+	@bash scripts/test_falcon_ntt.sh $(GETH_DIR)
 
-test_dilithium: _ensure_gas_table
-	@bash scripts/test_dilithium.sh $(GETH_DIR)
+test_dilithium_ntt: _ensure_gas_table
+	@bash scripts/test_dilithium_ntt.sh $(GETH_DIR)
+
+test_dilithium_nist: _ensure_gas_table
+	@bash scripts/test_dilithium_nist.sh $(GETH_DIR)
+
+bench_dilithium_nist bench_dilithium_baseline: _ensure_gas_table
+	@bash scripts/bench_dilithium_nist bench_dilithium_baseline.sh $(GETH_DIR)
+
 
 test_opcode: _ensure_gas_table
 	@bash scripts/test_opcode.sh $(GETH_DIR)
