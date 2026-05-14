@@ -106,6 +106,26 @@ contract DilithiumNTT_Fwd {
         _nttFwdPacked(B);
         _unpack(B + 2144, result);
     }
+
+    /// @notice nttForwardPacked — same as nttForward but I/O is packed uint32 BE bytes.
+    /// @dev Input/output: 1024 bytes each (256 × uint32 BE coefficients).
+    /// Skips _pack/_unpack overhead. Used by Dilithium NIST verifier.
+    function nttForwardPacked(bytes calldata input) external view returns (bytes memory result) {
+        require(input.length == 1024, "nttForwardPacked: input must be 1024 bytes");
+        result = new bytes(1024);
+        uint256 B;
+        assembly { B := mload(0x40) mstore(0x40, add(B, 8384)) }
+        // Copy input bytes directly to B+2144 (data region)
+        assembly {
+            calldatacopy(add(B, 2144), input.offset, 1024)
+        }
+        _nttFwdPacked(B);
+        // Copy result from B+2144 to result bytes
+        assembly {
+            mcopy(add(result, 32), add(B, 2144), 1024)
+        }
+    }
+
     function gasNttForward() external view returns (uint256 g) {
         uint256[] memory a = _testPoly();
         uint256 B;
