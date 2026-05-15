@@ -44,7 +44,8 @@ help:
 	@echo "  make test_falcon_ntt   Build geth with precompile (0x20), test Falcon NTT"
 	@echo "  make test_dilithium_ntt    Build geth with precompile (0x20), test Dilithium NTT"
 	@echo "  make test_dilithium_nist  Dilithium NIST FIPS 204 KAT verification"
-	@echo "  make bench_dilithium_nist bench_dilithium_baseline  Dilithium NIST component-level gas benchmarks"
+	@echo "  make bench_dilithium_nist     Dilithium NIST (NVMpy) component-level gas benchmarks"
+	@echo "  make bench_dilithium_baseline Pure-Yul Dilithium baseline component benchmarks"
 	@echo "  make test_opcode       Build geth with opcode (0x4c), compile Yul, bench"
 	@echo "  make test_compare      Build both, compare gas side by side"
 	@echo "  make test_reshapentt   Test reshape NTT algebraic properties + gas"
@@ -185,8 +186,11 @@ test_dilithium_ntt: _ensure_gas_table
 test_dilithium_nist: _ensure_gas_table
 	@bash scripts/test_dilithium_nist.sh $(GETH_DIR)
 
-bench_dilithium_nist bench_dilithium_baseline: _ensure_gas_table
-	@bash scripts/bench_dilithium_nist bench_dilithium_baseline.sh $(GETH_DIR)
+bench_dilithium_nist: _ensure_gas_table
+	@bash scripts/bench_dilithium_nist.sh $(GETH_DIR)
+
+bench_dilithium_baseline: _ensure_gas_table
+	@bash scripts/bench_dilithium_baseline.sh $(GETH_DIR)
 
 
 test_opcode: _ensure_gas_table
