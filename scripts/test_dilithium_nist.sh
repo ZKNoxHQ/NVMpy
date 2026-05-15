@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
-# =============================================================================
-# test_dilithium_nist.sh — v5: better deploy retry + wait between txs
-# =============================================================================
+# test_dilithium_nist.sh — v2: uses packed pubkey format (20544 B)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -29,78 +27,56 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-# Robust deploy : retries up to 6 times with backoff
 deploy_raw() {
-    local create_data="$1"
-    local gas_limit="$2"
-    local out=""
-    local addr=""
+    local cd="$1"; local gas="$2"; local out=""; local addr=""
     for attempt in 1 2 3 4 5 6; do
         out=$(cast send --rpc-url "$RPC" --from "$ACCOUNT" --unlocked \
-            --gas-limit "$gas_limit" --create "$create_data" --json 2>&1) || true
+            --gas-limit "$gas" --create "$cd" --json 2>&1) || true
         addr=$(echo "$out" | python3 -c "import sys,json;
-try:
-    d = json.loads(sys.stdin.read()); print(d.get('contractAddress',''))
-except: print('')
-" 2>/dev/null)
-        if [ -n "$addr" ] && [ "$addr" != "" ] && [[ "$addr" == 0x* ]]; then
-            echo "$addr"
-            return 0
-        fi
+try: d=json.loads(sys.stdin.read());print(d.get('contractAddress',''))
+except: print('')" 2>/dev/null)
+        if [ -n "$addr" ] && [[ "$addr" == 0x* ]]; then echo "$addr"; return 0; fi
         sleep 2
     done
-    # Failed - print error to stderr for debug
-    echo "$out" | head -3 >&2
-    return 1
+    echo "$out" | head -3 >&2; return 1
 }
 
 deploy_no_args() {
-    local contract="$1"
-    local gas="${2:-3000000}"
-    local bc=$(forge inspect "$contract" bytecode 2>/dev/null | tr -d '[:space:]')
-    [ -n "$bc" ] || { return 1; }
-    deploy_raw "$bc" "$gas"
+    local bc=$(forge inspect "$1" bytecode 2>/dev/null | tr -d '[:space:]')
+    [ -n "$bc" ] || return 1
+    deploy_raw "$bc" "${2:-3000000}"
 }
 
 deploy_with_2_addrs() {
-    local contract="$1"
-    local addr1="$2"
-    local addr2="$3"
-    local gas="${4:-5000000}"
-    local bc=$(forge inspect "$contract" bytecode 2>/dev/null | tr -d '[:space:]')
-    [ -n "$bc" ] || { return 1; }
-    local a1=$(printf "%064s" "${addr1#0x}" | tr ' ' '0')
-    local a2=$(printf "%064s" "${addr2#0x}" | tr ' ' '0')
-    deploy_raw "${bc}${a1}${a2}" "$gas"
+    local bc=$(forge inspect "$1" bytecode 2>/dev/null | tr -d '[:space:]')
+    [ -n "$bc" ] || return 1
+    local a1=$(printf "%064s" "${2#0x}" | tr ' ' '0')
+    local a2=$(printf "%064s" "${3#0x}" | tr ' ' '0')
+    deploy_raw "${bc}${a1}${a2}" "${4:-5000000}"
 }
 
 deploy_with_addr() {
-    local contract="$1"
-    local arg_addr="$2"
-    local gas="${3:-3000000}"
-    local bc=$(forge inspect "$contract" bytecode 2>/dev/null | tr -d '[:space:]')
-    [ -n "$bc" ] || { return 1; }
-    local addr_padded=$(printf "%064s" "${arg_addr#0x}" | tr ' ' '0')
-    deploy_raw "${bc}${addr_padded}" "$gas"
+    local bc=$(forge inspect "$1" bytecode 2>/dev/null | tr -d '[:space:]')
+    [ -n "$bc" ] || return 1
+    local a=$(printf "%064s" "${2#0x}" | tr ' ' '0')
+    deploy_raw "${bc}${a}" "${3:-3000000}"
 }
 
 echo ""
 echo "═══════════════════════════════════════════════════════"
-echo "  NVMpy — Dilithium NIST FIPS 204 KAT verification"
+echo "  NVMpy — Dilithium NIST FIPS 204 KAT verification (v2 packed pubkey)"
 echo "═══════════════════════════════════════════════════════"
 
-# ─── Step 1 : Extract KAT data ───────────────────────────────────────────
 section "Step 1 : Extract KAT data"
-[ -f "$TEST_SRC" ] || { fail "Test source not found: $TEST_SRC"; exit 1; }
 KAT_TMP_DIR=$(mktemp -d /tmp/nvmpy-kat-XXXXXX)
 python3 "$SCRIPT_DIR/scripts/extract_kat.py" "$TEST_SRC" "$KAT_TMP_DIR" 2>&1 | sed 's/^/        /'
-[ -f "$KAT_TMP_DIR/pubkey_data.hex" ] || { fail "extract_kat.py failed"; exit 1; }
-PUBKEY_HEX=$(tr -d '\n' < "$KAT_TMP_DIR/pubkey_data.hex")
+# v2 reads pubkey_packed.hex instead of pubkey_data.hex
+[ -f "$KAT_TMP_DIR/pubkey_packed.hex" ] || { fail "extract_kat.py did not produce pubkey_packed.hex"; exit 1; }
+PUBKEY_HEX=$(tr -d '\n' < "$KAT_TMP_DIR/pubkey_packed.hex")
 SIG_HEX=$(tr -d '\n' < "$KAT_TMP_DIR/sig.hex")
 MSG_HEX=$(tr -d '\n' < "$KAT_TMP_DIR/msg.hex")
-ok "KAT extracted"
+ok "KAT extracted (pubkey packed: $((${#PUBKEY_HEX}/2 - 1))B)"
 
-# ─── Step 2 : Install precompiles ──────────────────────────────────────
 section "Step 2 : Install VECOP (0x20) + SHAKE (0x21)"
 bash "$SCRIPT_DIR/scripts/test_falcon_nvmpy.sh" "$GETH_DIR" >/dev/null 2>&1 || \
     info "test_falcon_nvmpy.sh returned non-zero (continuing)"
@@ -108,7 +84,6 @@ pkill -9 geth 2>/dev/null || true
 sleep 2
 ok "Both precompiles installed, geth built"
 
-# ─── Step 3 : Start geth (dev mode, gaslimit 15M) ───────────────────────
 section "Step 3 : Start geth"
 GETH_DATA_DIR=$(mktemp -d /tmp/nvmpy-dilithium-XXXXXX)
 nohup "$GETH_DIR/build/bin/geth" --dev --dev.gaslimit 15000000 --datadir "$GETH_DATA_DIR" \
@@ -119,74 +94,48 @@ disown
 RPC="http://127.0.0.1:$GETH_PORT"
 sleep 4
 for i in 1 2 3 4 5 6 7 8 9 10; do
-    cast block-number --rpc-url "$RPC" >/dev/null 2>&1 && break
-    sleep 1
+    cast block-number --rpc-url "$RPC" >/dev/null 2>&1 && break; sleep 1
 done
 ACCOUNT=$(cast rpc --rpc-url "$RPC" eth_accounts | python3 -c "import sys,json;print(json.load(sys.stdin)[0])")
 ok "geth ready on $RPC"
 
-# ─── Step 4 : forge build ───────────────────────────────────────────────
 section "Step 4 : forge build"
 cd "$SOLIDITY_DIR"
 forge build 2>&1 | tail -3
 ok "forge build"
 
-# ─── Step 5 : Deploy 4 contracts ─────────────────────────────────────────
-section "Step 5 : Deploy contracts (1 per tx)"
+section "Step 5 : Deploy contracts"
+FWD=$(deploy_no_args DilithiumNTT_Fwd 3000000) || { fail "Fwd"; exit 1; }
+ok "DilithiumNTT_Fwd → $FWD"; sleep 1
+INV=$(deploy_no_args DilithiumNTT_Inv 3000000) || { fail "Inv"; exit 1; }
+ok "DilithiumNTT_Inv → $INV"; sleep 1
+DIL=$(deploy_with_2_addrs ZKNOX_dilithium_NVMpy "$FWD" "$INV" 5000000) || { fail "Dil"; exit 1; }
+ok "ZKNOX_dilithium_NVMpy → $DIL"; sleep 1
+RUNNER=$(deploy_with_addr KatRunnerDilithiumNVMpy "$DIL" 3000000) || { fail "Runner"; exit 1; }
+ok "KatRunnerDilithiumNVMpy → $RUNNER"; sleep 1
 
-FWD_ADDR=$(deploy_no_args DilithiumNTT_Fwd 3000000) || { fail "DilithiumNTT_Fwd deploy failed"; exit 1; }
-ok "DilithiumNTT_Fwd      → $FWD_ADDR"
-sleep 1
-
-INV_ADDR=$(deploy_no_args DilithiumNTT_Inv 3000000) || { fail "DilithiumNTT_Inv deploy failed"; exit 1; }
-ok "DilithiumNTT_Inv      → $INV_ADDR"
-sleep 1
-
-DIL_ADDR=$(deploy_with_2_addrs ZKNOX_dilithium_NVMpy "$FWD_ADDR" "$INV_ADDR" 5000000) || { fail "ZKNOX_dilithium_NVMpy deploy failed"; exit 1; }
-ok "ZKNOX_dilithium_NVMpy → $DIL_ADDR"
-sleep 1
-
-RUNNER_ADDR=$(deploy_with_addr KatRunnerDilithiumNVMpy "$DIL_ADDR" 3000000) || { fail "KatRunnerDilithiumNVMpy deploy failed"; exit 1; }
-ok "KatRunnerDilithiumNVMpy → $RUNNER_ADDR"
-sleep 1
-
-# ─── Step 6 : Populate KAT ──────────────────────────────────────────────
 section "Step 6 : Populate KAT data"
-
-PUBKEY_CALLDATA=$(cast calldata "setPubKey(bytes)" "$PUBKEY_HEX")
+PUBKEY_CD=$(cast calldata "setPubKey(bytes)" "$PUBKEY_HEX")
 cast send --rpc-url "$RPC" --from "$ACCOUNT" --unlocked --gas-limit 15000000 \
-    "$RUNNER_ADDR" "$PUBKEY_CALLDATA" --json >/dev/null 2>&1 || \
-    cast send --rpc-url "$RPC" --from "$ACCOUNT" --unlocked --gas-limit 15000000 \
-        "$RUNNER_ADDR" "$PUBKEY_CALLDATA" --json >/dev/null 2>&1 || \
-    { fail "setPubKey failed"; exit 1; }
-ok "setPubKey($((${#PUBKEY_HEX}/2 - 1)) bytes)"
-
-SIG_CALLDATA=$(cast calldata "setSig(bytes)" "$SIG_HEX")
+    "$RUNNER" "$PUBKEY_CD" --json >/dev/null 2>&1 || { fail "setPubKey"; exit 1; }
+ok "setPubKey($((${#PUBKEY_HEX}/2 - 1)) bytes packed)"
+SIG_CD=$(cast calldata "setSig(bytes)" "$SIG_HEX")
 cast send --rpc-url "$RPC" --from "$ACCOUNT" --unlocked --gas-limit 5000000 \
-    "$RUNNER_ADDR" "$SIG_CALLDATA" --json >/dev/null 2>&1 || \
-    cast send --rpc-url "$RPC" --from "$ACCOUNT" --unlocked --gas-limit 5000000 \
-        "$RUNNER_ADDR" "$SIG_CALLDATA" --json >/dev/null 2>&1 || \
-    { fail "setSig failed"; exit 1; }
+    "$RUNNER" "$SIG_CD" --json >/dev/null 2>&1 || { fail "setSig"; exit 1; }
 ok "setSig($((${#SIG_HEX}/2 - 1)) bytes)"
-
-MSG_CALLDATA=$(cast calldata "setMsg(bytes)" "$MSG_HEX")
+MSG_CD=$(cast calldata "setMsg(bytes)" "$MSG_HEX")
 cast send --rpc-url "$RPC" --from "$ACCOUNT" --unlocked --gas-limit 1000000 \
-    "$RUNNER_ADDR" "$MSG_CALLDATA" --json >/dev/null 2>&1 || \
-    cast send --rpc-url "$RPC" --from "$ACCOUNT" --unlocked --gas-limit 1000000 \
-        "$RUNNER_ADDR" "$MSG_CALLDATA" --json >/dev/null 2>&1 || \
-    { fail "setMsg failed"; exit 1; }
+    "$RUNNER" "$MSG_CD" --json >/dev/null 2>&1 || { fail "setMsg"; exit 1; }
 ok "setMsg($((${#MSG_HEX}/2 - 1)) bytes)"
 
-# ─── Step 7 : Run KAT verification ──────────────────────────────────────
 section "Step 7 : Run KAT verification"
 CALL_DATA=$(cast calldata "runVerify()")
-GAS_USED=$(cast estimate --rpc-url "$RPC" --from "$ACCOUNT" "$RUNNER_ADDR" "$CALL_DATA" 2>/dev/null || echo 0)
-RESULT=$(timeout 90 cast call --rpc-url "$RPC" --from "$ACCOUNT" "$RUNNER_ADDR" "$CALL_DATA" 2>&1)
-
+GAS_USED=$(cast estimate --rpc-url "$RPC" --from "$ACCOUNT" "$RUNNER" "$CALL_DATA" 2>/dev/null || echo 0)
+RESULT=$(timeout 90 cast call --rpc-url "$RPC" --from "$ACCOUNT" "$RUNNER" "$CALL_DATA" 2>&1)
 if [[ "$RESULT" == *"0000000000000000000000000000000000000000000000000000000000000001"* ]]; then
     ok "Dilithium NIST KAT verified — gas estimate: $GAS_USED"
 elif [[ "$RESULT" == *"0000000000000000000000000000000000000000000000000000000000000000"* ]]; then
-    fail "runVerify returned false" "Verifier semantic mismatch (bug in port)"
+    fail "runVerify returned false" "Semantic mismatch"
 else
     fail "runVerify call failed" "$(echo "$RESULT" | head -1 | cut -c1-200)"
 fi
