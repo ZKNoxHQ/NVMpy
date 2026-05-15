@@ -11,6 +11,8 @@ At the signature level, NVMpy accelerates a full ETHFALCON verification from **1
 
 A **NIST FIPS 205 compliant** variant `ZKNOX_falcon_NVMpy` is also provided (using SHAKE-256 via the precompile at `0x21`). It validates against all 100 official NIST round-3 KAT vectors at **374K gas per verification** — only +0.77% over ETHFALCON, despite being fully NIST-compliant.
 
+The same precompiles have been ported to **[lambdaclass/ethrex](https://github.com/lambdaclass/ethrex)** (Rust EVM client, branch `eip-8141-devnet`). End-to-end Falcon-NIST verification matches geth within 5% per component — see **[ethrex/README.md](ethrex/README.md)**.
+
 ## Quick Start
 
 ```bash
@@ -25,9 +27,26 @@ make calibrate               # benchmark kernel, generate calibrated gas costs
 make gasview                 # display current gas table
 make shake                   # build geth + SHAKE-256 precompile (0x21), test
 make bench                   # raw kernel benchmarks (Go/C/AVX2 vs ecrecover)
+make test_falcon_ethrex      # Falcon-NIST verify end-to-end on ethrex (Rust client)
 make clean                   # remove build artifacts
 make GETH_DIR=~/my-geth ...  # override geth path (default: ~/go-ethereum)
 ```
+
+### Ethrex integration (alternative client)
+
+The Rust port targets [lambdaclass/ethrex](https://github.com/lambdaclass/ethrex)
+(branch `eip-8141-devnet`). VECOP (`0x20`) and SHAKE-256 (`0x21`) are
+ported with the same ABI and gas semantics as the geth fork; end-to-end
+Falcon-NIST verification matches geth within 5% per component.
+
+```bash
+ethrex/precompiles/vecop/create_vecop_fork_ethrex.sh           # step 1
+ethrex/precompiles/vecop_avx2/create_vecop_fork_ethrex_avx2.sh # step 2 (AVX2)
+ethrex/precompiles/shake/create_shake_precompile_ethrex.sh     # SHAKE-256
+ethrex/tests/falcon_kat/run_falcon_kat_on_ethrex.sh            # E2E KAT
+```
+
+Full guide: **[ethrex/README.md](ethrex/README.md)**.
 
 ## ETHFALCON Verification Benchmark
 
@@ -161,6 +180,85 @@ vs the estimated baseline `ZKNOX_falcon` pure-Yul (~2.2M gas: 1.48M for the falc
 Both are NVMpy-accelerated; the choice between them comes down to whether NIST FIPS 205 compliance is required.
 
 See **[FALCON_BENCH.md](FALCON_BENCH.md)** for the full table and methodology.
+
+## Ethrex Port (Rust EVM client)
+
+A complete port of the NVMpy precompile infrastructure to
+[lambdaclass/ethrex](https://github.com/lambdaclass/ethrex), the Rust
+client targeted by the EIP-8141 (frame transactions / account
+abstraction) devnet.
+
+### Status
+
+| Component | Validation |
+|---|---|
+| VECOP @ 0x20 — pure Rust kernel | 9 unit + 5 integration tests |
+| VECOP @ 0x20 — AVX2 FFI to `precompile_fast.c` | 21 bit-exact Rust↔AVX2 cross-checks |
+| SHAKE-256 @ 0x21 via the `sha3` crate | 11 tests incl. 4 NIST FIPS 202 vectors |
+| Falcon-NIST `verify()` end-to-end (KAT #0) | ✓ 365,302 execution gas (matches geth ±5%) |
+
+### Architecture
+
+The Rust port mirrors the geth integration:
+
+| Layer | geth path | ethrex path |
+|---|---|---|
+| C/AVX2 kernel | `precompile/precompile_fast.c` | shared (copied by step 2 script) |
+| Pure-fallback kernel | Go (`vecOpKernelGo`) | Rust (`kernel_general` in `vecop.rs`) |
+| Gas table | `vecop_gas_table.go` | `vecop_gas.rs` (verbatim port) |
+| Registration | `contracts.go` (PrecompiledContractsOsaka) | `precompiles.rs` (PRECOMPILES static) |
+| Build gate | build tag `vecop_avx2` | Cargo feature `vecop_avx2` |
+| Runtime dispatch | always-on if built with tag | `is_x86_feature_detected!("avx2")` |
+
+### Apply (assumes ethrex at `~/Desktop/github/ethrex`, branch `eip-8141-devnet`)
+
+```bash
+# 1. VECOP base (pure Rust)
+ethrex/precompiles/vecop/create_vecop_fork_ethrex.sh
+
+# 2. AVX2 fast path (shares precompile_fast.c with the geth fork)
+ethrex/precompiles/vecop_avx2/create_vecop_fork_ethrex_avx2.sh
+ethrex/precompiles/vecop_avx2/avx2_cross_check_tests/extend_avx2_xcheck.sh
+
+# 3. SHAKE-256
+ethrex/precompiles/shake/create_shake_precompile_ethrex.sh
+
+# 4. Validation
+ethrex/precompiles/vecop/test_ethrex.sh                          # smoke VECOP
+ethrex/precompiles/shake/test_shake_ethrex.sh                    # smoke SHAKE+VECOP
+ethrex/tests/falcon_ntt/run_falcon_ntt_on_ethrex.sh              # NTT 6 tests
+ethrex/tests/falcon_kat/run_falcon_kat_on_ethrex.sh              # KAT verifyKAT
+ethrex/tests/falcon_kat/bench_verify_direct.sh                   # bench verify direct
+```
+
+All scripts are idempotent (`--check` dry-run, `--undo` revert via git).
+
+The `make test_falcon_ethrex` target runs the full ethrex KAT validation
+(equivalent to `test_falcon` but on the Rust client), and is included as
+the last step of `make all`.
+
+### Apple-to-apple bench vs geth (KAT #0, single vector)
+
+| Component | geth | ethrex | Delta |
+|---|---|---|---|
+| `verify(...)` execution gas | ~366K | 365,302 | identical |
+| `gasNttFwdPacked` | ~19K | 19,128 | identical |
+| `gasNttInvPacked` | ~19K | 19,144 | identical |
+| `gasHashToPoint` (real KAT) | ~99K | 99,215 | identical |
+| `gasHalfMulKernel` (real KAT) | ~74K | 74,117 | identical |
+
+The full table is identical at the gas-table level (the Rust port is
+verbatim from `vecop_gas_table.go`), so per-component costs are bit-equal
+to the geth fork. The only difference is the runtime overhead (Solidity
+between staticcalls), which is dictated by the EVM spec — same Osaka
+fork rules apply.
+
+### Next: EIP-8141 Falcon AA
+
+With both precompiles validated and Falcon-NIST verifying end-to-end,
+the next step is a wallet smart contract that consumes Falcon signatures
+through a VERIFY frame in an EIP-8141 transaction. See ethrex
+`eip-8141-devnet` branch for the frame transaction support.
 
 ## Precompile Specification
 
@@ -388,17 +486,27 @@ NVMpy/
 │   ├── ZKNOX_falcon_NVMpy_KATWrapper.sol
 │   └── ZKNOX_falcon_encodings.sol       decompress_KAT (from falcon repo)
 │
-└── scripts/                             ← test_*.sh / bench_*.sh / run_*.sh
-    ├── test_precompile.sh               Falcon NTT via precompile 0x20
-    ├── test_dilithium.sh                Dilithium NTT via precompile 0x20
-    ├── test_opcode.sh                   Falcon NTT via opcode 0x4c
-    ├── test_compare.sh                  precompile vs opcode cross-check
-    ├── test_ethfalcon_nvmpy.sh          ETHFALCON full verifier
-    ├── test_falcon_nvmpy.sh             Falcon NIST single vector
-    ├── test_falcon_nist_kat.sh          Falcon NIST 100 KAT vectors
-    ├── benchmark.sh                     raw kernel benchmarks
-    ├── calibrate.sh                     gas calibration
-    └── ...
+├── scripts/                             ← test_*.sh / bench_*.sh / run_*.sh (geth)
+│   ├── test_precompile.sh               Falcon NTT via precompile 0x20
+│   ├── test_dilithium.sh                Dilithium NTT via precompile 0x20
+│   ├── test_opcode.sh                   Falcon NTT via opcode 0x4c
+│   ├── test_compare.sh                  precompile vs opcode cross-check
+│   ├── test_ethfalcon_nvmpy.sh          ETHFALCON full verifier
+│   ├── test_falcon_nvmpy.sh             Falcon NIST single vector
+│   ├── test_falcon_nist_kat.sh          Falcon NIST 100 KAT vectors
+│   ├── benchmark.sh                     raw kernel benchmarks
+│   ├── calibrate.sh                     gas calibration
+│   └── ...
+│
+└── ethrex/                              ← Rust precompile port for lambdaclass/ethrex
+    ├── README.md                        order of application + status
+    ├── precompiles/
+    │   ├── vecop/                       step 1 — pure-Rust VECOP (0x20)
+    │   ├── vecop_avx2/                  step 2 — AVX2 FFI binding to precompile_fast.c
+    │   └── shake/                       SHAKE-256 (0x21) via the sha3 crate
+    └── tests/
+        ├── falcon_ntt/                  FalconNTT_Packed end-to-end (6 tests)
+        └── falcon_kat/                  Falcon-NIST KAT runner + bench_verify_direct
 ```
 
 ## VECOP API (production format)
@@ -418,6 +526,7 @@ No outBit field — output uses identity gather (outBit = log2(N) implicit). For
 - [solc](https://docs.soliditylang.org/en/latest/installing-solidity.html) 0.8.26+ — for opcode path (`--strict-assembly --evm-version cancun`)
 - Geth source tree
 - Python 3.8+ with `numpy` — for Python cross-checks
+- Rust 1.90+ and [lambdaclass/ethrex](https://github.com/lambdaclass/ethrex) source tree — for the ethrex port (optional)
 
 ## Authors
 

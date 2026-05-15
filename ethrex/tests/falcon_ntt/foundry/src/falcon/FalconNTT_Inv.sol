@@ -1,0 +1,210 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2025-2026 - ZKNOX
+pragma solidity ^0.8.24;
+
+/// @title FalconNTT_Inv — Inverse NTT (v2: OPT 1 + OPT 2 + OPT 3, conservative header hoisting)
+/// @dev Optimizations vs. v1:
+///   OPT 1: data lives persistently at B+2144 — eliminates the 2048-byte per-layer mcopy.
+///   OPT 2: n^-1 scaling is fused into the s=8 twiddles.
+///          Compact twiddles [1, 10810] become [12265, 10918] where
+///          12265 * 10810 mod 12289 = 10918. The post-loop REPEAT+MUL is removed.
+///   OPT 3: at s=8 (last layer), STACK(K=2, block=256) is the identity permutation.
+///          ADD/SUB outputs are written directly to the merged buffer position;
+///          no STACK call is issued.
+/// @dev Header writes that land in regions overwritten by other precompile outputs
+///      are kept INSIDE the loop:
+///        - STACK header at B+4096..B+4192 sits inside the persistent data region and
+///          would clobber data[60..63] if hoisted before the loop.
+///        - MUL header at B+6144..B+6240 sits in the SUB output region and is clobbered
+///          by SUB every iteration.
+///      Only the ADD/SUB modulus at B+2080 is hoisted — that region is never touched
+///      by any precompile write.
+/// @dev Memory layout (B = scratch base, 14720 bytes total):
+///   B+2048..2144  ADD/SUB header (opFlag/inIdxBit rewritten per layer; modulus static)
+///   B+2144..4192  data (persistent — OPT 1)
+///   B+4096..4192  STACK header (overlap with tail of data; written AFTER ADD/SUB consumes data)
+///   B+4192..5216  sums  (ADD output)  — unused at s=8
+///   B+5216..6240  diffs (SUB output)  — unused at s=8
+///   B+6144..6240  MUL header (overlap with tail of diffs; rewritten every layer)
+///   B+6240..8288  merged (STACK output at s<8) or [sums|diffs] (at s=8)
+///   B+8288..10336 inv_twiddles (REPEAT output)
+///   B+10496..14688 REPEAT scratch
+contract FalconNTT_Inv {
+
+    uint256 constant Q = 12289;
+    uint256 constant NELEMS = 512;
+
+    bytes constant INV_TWIDDLES = hex"000000010000230e0000000100002e5700000001000007420000000100001292000000010000015b0000000100000b6d000000010000215400000001000007b7000000010000166700000001000025a200000001000016ec000000010000254f0000000100002f530000000100002d2e000000010000296400000001000024400000000100002a36000000010000171b000000010000003100000001000004ef000000010000173600000001000029d2000000010000263d0000000100002a30000000010000150700000001000007170000000100002a190000000100002ea3000000010000118d0000000100000c820000000100001b0800000001000008090000000100002af40000000100001d8000000001000015350000000100001d5b0000000100000ebc00000001000001a200000001000017140000000100002e3c000000010000206a0000000100000f810000000100000acf0000000100002f650000000100002718000000010000190d00000001000007ef0000000100001b2c0000000100001fee0000000100000bd6000000010000073300000001000009390000000100002f270000000100000b5c0000000100000dc90000000100000d6a000000010000024000000001000020860000000100002672000000010000180300000001000027fe000000010000285f00000001000028f40000000100000b4200000001000017ea00000001000009fb000000010000144000000001000004b00000000100002ab1000000010000208d00000001000017e70000000100001b5000000001000017490000000100001c0f0000000100002857000000010000063a0000000100002f590000000100000a8400000001000010ca00000001000023000000000100000fed0000000100000fb0000000010000249a0000000100000eb2000000010000028c000000010000197b0000000100002eda000000010000182e0000000100002b7a00000001000017660000000100000fd1000000010000217100000001000003b40000000100002b8700000001000001450000000100002a850000000100001a930000000100000bee0000000100000c3300000001000006d30000000100001b7800000001000021070000000100001151000000010000171f00000001000009c7000000010000247d00000001000029e30000000100001696000000010000099b00000001000002ab0000000100000e480000000100002fc10000000100000458000000010000081e00000001000010e2000000010000285b0000000100002bdf0000000100000fef00000001000001b90000000100002c6700000001000017b100000001000003430000000100000df200000001000010900000000100002d3c0000000100000fce0000000100002ada00000001000023b300000001000025330000000100002ad60000000100000c66000000010000003400000001000022f900000001000017a70000000100002d5c00000001000016f20000000100000b170000000100000f75000000010000084f000000010000009700000001000018ef0000000100002638000000010000062b0000000100002e520000000100002f4100000001000005290000000100001330000000010000280000000001000012ac000000010000228c000000010000125a0000000100001c4000000001000010490000000100000c370000000100000b680000000100001b880000000100000d9a0000000100002cee0000000100002c0f0000000100001aa500000001000008fe0000000100002da400000001000001f800000001000010750000000100001a270000000100000bd500000001000016fe0000000100001d5300000001000018440000000100001210000000010000234200000001000021f10000000100000ff00000000100002e5c000000010000184d0000000100000e120000000100001f8d0000000100002c3200000001000024e50000000100000d6e0000000100000d9500000001000019d0000000010000008e0000000100002bb0000000010000003a00000001000000f1000000010000223500000001000003eb000000010000285d0000000100001391000000010000037500000001000017780000000100000cbe00000001000013d7000000010000020a00000001000008790000000100001ccd0000000100001f1d0000000100001b3e000000010000201600000001000026d900000001000004fe0000000100001a3b000000010000284c0000000100002bf00000000100000dba0000000100002c0700000001000018dc000000010000181b0000000100000eea0000000100002b5b0000000100000a7b00000001000020ed0000000100001abc00000001000011b8000000010000041a00000001000011610000000100001ab10000000100002f6e00000001000021340000000100001a60000000010000128d0000000100001d4c0000000100001173000000010000218300000001000018340000000100001abb00000001000014db0000000100002ec5000000010000017e0000000100000f9400000001000001d40000000100000f270000000100000782000000010000206300000001000007f100000001000003cd0000000100002b1b0000000100001ac6000000010000054f00000001000021c60000000100001527000000010000180900000001000016e600000001000029410000000100002e710000000100001cad00000001000017f900000001000000380000000100000c7f0000000100001a680000000100001456000000010000028e0000000100000ded00000001000006a600000001000007c30000000100000b2b0000000100002bec00000001000026500000000100001c6d00000001000012fd0000000100002e9f00000001000016420000000100000b600000000100002e470000000100000961000000010000042b0000000100001c140000000100002cfc0000000100000186000000010000213f00000001000021080000000100000221000000010000139b000000010000258b0000000100000e78000000010000060100000001000000f2000000010000126a0000000100001fd20000000100002c08000000010000131500000001000029a100000001000013dc0000000100002fe60000000100000bfa0000000100000eb300000001000005a000000001000025fb0000000100002776000000010000186a000000010000268b00000001000017860000000100000bab0000000100000e3e00000001000009850000000100001c2100000001000010bc0000000100001c6e00000001000003ea0000000100000ec4000000010000036b00000001000006470000000100001c9100000001000001b30000000100001f100000000100002889000000010000056200000001000026b40000000100001abd00000001000001ed00000001000020010000000100001ddc0000000100000194000000010000042900000001000027a20000000100000cb000000001000004b70000000100002b710000000100001b640000000100001b5600000001000025710000000100001cb70000000100000e34000000010000298200000001000006f1000000010000122e0000000100002a6f0000000100002ffe00000001000011550000000100000c4d00000001000000a00000000100000f4b000000010000278b0000000100001cca00000001000000710000000100000a55000000010000202c00000001000013b2000000010000090100000001000005cc000000010000131f0000000100001bb60000000100000adc0000000100001eed000000010000087e00000001000024e20000000100001ec30000000100000d2400000001000006990000000100000fd9000000010000233a00000001000029a3000000010000084e0000000100001ae2000000010000238f00000001000004810000000100000b4400000001000008c90000000100000fd000000001000026bf0000000100000b3100000001000014d40000000100000db60000000100002077000000010000246800000001000025830000000100000caf00000001000001a400000001000015b7000000010000060800000001000008820000000100001329000000010000207000000001000001dc00000001000022360000000100002d6200000001000024490000000100002f0e0000000100000bc80000000100000c400000000100001bba00000001000026a200000001000022b900000001000006a00000000100002a6d00000001000026870000000100002eb30000000100002b150000000100001edd0000000100001de9000000010000167b00000001000008290000000100001c1d0000000100000b410000000100000cd400000001000007dd000000010000232800000001000002d90000000100000ca9000000010000260d0000000100001f7a0000000100002e9e00000001000022cb0000000100001bc60000000100000e6e000000010000218600000001000006df000000010000131a00000001000017170000000100000f5c0000000100002556000000010000227e0000000100000e3500000001000015a60000000100000091000000010000015300000001000009a40000000100000220000000010000196200000001000000090000000100002c030000000100000b1a0000000100002e210000000100000e000000000100001fb000000001000009dd0000000100000565000000010000137d0000000100001b2e000000010000297800000001000010b600000001000009ac000000010000007600000001000008950000000100001c36000000010000033b0000000100001687000000010000215d00000001000003b900000001000011020000000100002f7f00000001000024ec00000001000014fe0000000100001e9d00000001000026a50000000100000ce00000000100000f6d00000001000003160000000100002c46000000010000090f0000000100002b6f000000010000052e00000001000013de00000001000023800000000100000bc60000000100000e800000000100000c3f0000000100001d130000000100000abb000000010000270b00000001000004260000000100001d3c0000000100000de100000001000010e000000001000003e800000001000000510000000100000c130000000100000beb00000001000026c30000000100001320000000010000246e000000010000299e00000001000025310000000100001f6200000001000004990000000100001dfe0000000100002d2b00000001000028c4000000010000008c00000001000025b20000000100001d2c00000001000003b500000001000025c00000000100000b9f0000000100002dce0000000100000ab800000001000024430000000100001e1200000001000019a100000001000016c40000000100001c6200000001000019700000000100000d0000000001000005470000000100001372000000010000222b0000000100000db000000001000009f100000001000021dc000000010000066e0000000100002b450000000100002386000000010000191d0000000100002ae800000001000002d200000001000016680000000100001fdb0000000100001be70000000100000fcb000000000000000000000000000000000000000100002a3a000000000000000000000000000000000000000000000000";
+
+    function _nttInvPacked(uint256 B) internal view {
+        bytes memory twRaw = INV_TWIDDLES;
+        assembly ("memory-safe") {
+            let tw := add(twRaw, 32)
+
+            // Static ADD/SUB modulus @ B+2080 (safe: this region is never written by any precompile)
+            mstore(add(B, 2080), 12289)
+
+            for { let s := 0 } lt(s, 9) { s := add(s, 1) } {
+
+                // ADD header (opFlag + inIdxBit; modulus already hoisted)
+                mstore(add(B, 2048), 0x2b)
+                mstore(add(B, 2112), s)
+
+                switch eq(s, 8)
+                case 1 {
+                    // OPT 3: last layer, STACK(K=2, block=256) is identity.
+                    //        Feed [sums|diffs] directly into the MUL A-operand location (B+6240..B+8288).
+                    // ADD -> merged[0..1024]   (B+6240..B+7264)
+                    if iszero(staticcall(gas(), 0x20, add(B, 2048), 2144, add(B, 6240), 1024)) { revert(0,0) }
+                    mstore(add(B, 2048), 0x2d)
+                    // SUB -> merged[1024..2048] (B+7264..B+8288)
+                    //   NOTE: SUB writes 1024 bytes ending at B+8288. The MUL header region
+                    //   (B+6144..B+6240) sits BEFORE B+6240 and is NOT touched here. However,
+                    //   at s<8 iterations SUB wrote to B+5216..B+6240, which DID clobber the
+                    //   MUL header. So we always rewrite the MUL header below before the MUL call.
+                    if iszero(staticcall(gas(), 0x20, add(B, 2048), 2144, add(B, 7264), 1024)) { revert(0,0) }
+
+                    // OPT 2: fused inv-twiddles at s=8.
+                    //   Compact [1, 10810] × n^-1 (=12265) = [12265, 10918].
+                    //   (12265 * 10810 mod 12289 = 10918)
+                    // REPEAT header + compact twiddles
+                    mstore(add(B, 10496), 0x52)
+                    mstore(add(B, 10528), 2)
+                    mstore(add(B, 10560), 9)
+                    mstore(add(B, 10592), 0x00002fe900002aa6000000000000000000000000000000000000000000000000)
+                    if iszero(staticcall(gas(), 0x20, add(B, 10496), 4192, add(B, 8288), 2048)) { revert(0,0) }
+
+                    // MUL header — rewrite all 3 fields (SUB at previous layers clobbered this region,
+                    // AND this iteration we need it fresh regardless).
+                    mstore(add(B, 6144), 0x2a)
+                    mstore(add(B, 6176), 12289)
+                    mstore(add(B, 6208), 9)
+                    // Final MUL: [merged | fused_inv_tw] -> new data (already n^-1-scaled)
+                    if iszero(staticcall(gas(), 0x20, add(B, 6144), 4192, add(B, 2144), 2048)) { revert(0,0) }
+                }
+                default {
+                    // 1. ADD: data -> sums   (OPT 1: data already at B+2144)
+                    if iszero(staticcall(gas(), 0x20, add(B, 2048), 2144, add(B, 4192), 1024)) { revert(0,0) }
+                    // 2. SUB: data -> diffs
+                    mstore(add(B, 2048), 0x2d)
+                    if iszero(staticcall(gas(), 0x20, add(B, 2048), 2144, add(B, 5216), 1024)) { revert(0,0) }
+
+                    // 3. STACK: write full header (all 3 fields) then call.
+                    //    STACK header at B+4096..B+4192 sits inside the persistent data region,
+                    //    but at this point ADD and SUB have already read data; the subsequent MUL
+                    //    will overwrite the region with new data.
+                    mstore(add(B, 4096), 0x54)
+                    mstore(add(B, 4128), or(2, shl(16, shl(s, 1))))
+                    mstore(add(B, 4160), 9)
+                    if iszero(staticcall(gas(), 0x20, add(B, 4096), 4192, add(B, 6240), 2048)) { revert(0,0) }
+
+                    // 4. REPEAT: build inv_twiddles for layer s
+                    {
+                        let tw_off   := and(shr(shl(4, s), 0x10000fe00fc00f800f000e000c0008000000), 0xffff)
+                        let tw_bytes := shl(5, and(shr(shl(3, s), 0x010101020408102040), 0xff))
+                        let rK       := and(shr(shl(4, s), 0x000200040008001000200040008001000200), 0xffff)
+
+                        switch eq(s, 0)
+                        case 1 {
+                            mcopy(add(B, 8288), add(tw, tw_off), tw_bytes)
+                        }
+                        default {
+                            mstore(add(B, 10496), 0x52)
+                            mstore(add(B, 10528), rK)
+                            mstore(add(B, 10560), 9)
+                            mcopy(add(B, 10592), add(tw, tw_off), tw_bytes)
+                            if iszero(staticcall(gas(), 0x20, add(B, 10496), 4192, add(B, 8288), 2048)) { revert(0,0) }
+                        }
+                    }
+
+                    // 5. MUL: rewrite header (SUB clobbered B+6144..B+6240 this iteration) then call.
+                    mstore(add(B, 6144), 0x2a)
+                    mstore(add(B, 6176), 12289)
+                    mstore(add(B, 6208), 9)
+                    // MUL: [merged | inv_twiddles] -> new data
+                    if iszero(staticcall(gas(), 0x20, add(B, 6144), 4192, add(B, 2144), 2048)) { revert(0,0) }
+                }
+            }
+            // No post-loop scaling: n^-1 has been fused into the s=8 twiddles (OPT 2).
+        }
+    }
+
+    function nttInverse(uint256[] memory a) external view returns (uint256[] memory result) {
+        result = new uint256[](NELEMS);
+        uint256 B;
+        assembly { B := mload(0x40) mstore(0x40, add(B, 14720)) }
+        _pack(a, B + 2144);
+        _nttInvPacked(B);
+        _unpack(B + 2144, result);
+    }
+    function gasNttInverse() external view returns (uint256 g) {
+        uint256[] memory a = _testPoly();
+        uint256 B;
+        assembly { B := mload(0x40) mstore(0x40, add(B, 14720)) }
+        _pack(a, B + 2144);
+        uint256 g0 = gasleft();
+        _nttInvPacked(B);
+        g = g0 - gasleft();
+    }
+    function nttInverseHash() external view returns (bytes32) {
+        uint256[] memory r = this.nttInverse(_testPoly());
+        return _hashPacked(r);
+    }
+    function _pack(uint256[] memory a, uint256 dst) internal pure {
+        assembly {
+            let src := add(a, 32)
+            for { let i := 0 } lt(i, 64) { i := add(i, 1) } {
+                let b := mul(i, 256)
+                let w := shl(224, and(mload(add(src, b)), 0xffffffff))
+                w := or(w, shl(192, and(mload(add(src, add(b,  32))), 0xffffffff)))
+                w := or(w, shl(160, and(mload(add(src, add(b,  64))), 0xffffffff)))
+                w := or(w, shl(128, and(mload(add(src, add(b,  96))), 0xffffffff)))
+                w := or(w, shl( 96, and(mload(add(src, add(b, 128))), 0xffffffff)))
+                w := or(w, shl( 64, and(mload(add(src, add(b, 160))), 0xffffffff)))
+                w := or(w, shl( 32, and(mload(add(src, add(b, 192))), 0xffffffff)))
+                w := or(w,          and(mload(add(src, add(b, 224))), 0xffffffff))
+                mstore(add(dst, shl(5, i)), w)
+            }
+        }
+    }
+    function _unpack(uint256 src, uint256[] memory result) internal pure {
+        assembly {
+            let dst := add(result, 32)
+            for { let i := 0 } lt(i, 64) { i := add(i, 1) } {
+                let w := mload(add(src, shl(5, i)))
+                let b := mul(i, 256)
+                mstore(add(dst, b),              and(shr(224, w), 0xffffffff))
+                mstore(add(dst, add(b,  32)),    and(shr(192, w), 0xffffffff))
+                mstore(add(dst, add(b,  64)),    and(shr(160, w), 0xffffffff))
+                mstore(add(dst, add(b,  96)),    and(shr(128, w), 0xffffffff))
+                mstore(add(dst, add(b, 128)),    and(shr( 96, w), 0xffffffff))
+                mstore(add(dst, add(b, 160)),    and(shr( 64, w), 0xffffffff))
+                mstore(add(dst, add(b, 192)),    and(shr( 32, w), 0xffffffff))
+                mstore(add(dst, add(b, 224)),    and(w, 0xffffffff))
+            }
+        }
+    }
+    function _testPoly() internal pure returns (uint256[] memory a) {
+        a = new uint256[](NELEMS);
+        for (uint256 i = 0; i < NELEMS; i++) a[i] = (i * 37 + 5) % Q;
+    }
+    function _hashPacked(uint256[] memory r) internal pure returns (bytes32 h) {
+        assembly {
+            let buf := mload(0x40)
+            let src := add(r, 32)
+            for { let i := 0 } lt(i, 64) { i := add(i, 1) } {
+                let b := mul(i, 256)
+                let w := shl(224, and(mload(add(src, b)), 0xffffffff))
+                w := or(w, shl(192, and(mload(add(src, add(b,  32))), 0xffffffff)))
+                w := or(w, shl(160, and(mload(add(src, add(b,  64))), 0xffffffff)))
+                w := or(w, shl(128, and(mload(add(src, add(b,  96))), 0xffffffff)))
+                w := or(w, shl( 96, and(mload(add(src, add(b, 128))), 0xffffffff)))
+                w := or(w, shl( 64, and(mload(add(src, add(b, 160))), 0xffffffff)))
+                w := or(w, shl( 32, and(mload(add(src, add(b, 192))), 0xffffffff)))
+                w := or(w,          and(mload(add(src, add(b, 224))), 0xffffffff))
+                mstore(add(buf, shl(5, i)), w)
+            }
+            h := keccak256(buf, 2048)
+        }
+    }
+}

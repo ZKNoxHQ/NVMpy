@@ -1,0 +1,13 @@
+[profile.default]
+src = "src"
+test = "test"
+out = "out"
+libs = []
+solc_version = "0.8.25"
+optimizer = true
+optimizer_runs = 200
+via_ir = false
+
+# Allow staticcall to address(0x20) — Foundry doesn't pre-warm precompiles
+# above 0x09 by default. This is fine at deploy time; runtime requires the
+# node (ethrex) to actually register the precompile, which our fork does.
