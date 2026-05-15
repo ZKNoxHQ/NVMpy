@@ -426,3 +426,24 @@ ZKNOX — Renaud Dubois, Simon Masson
 ## Status
 
 Research prototype. Gas formula and ABI are provisional. Not audited.
+
+## Dilithium NIST FIPS 204 verifier (NVMpy v3.5)
+
+NVMpy port of Dilithium ML-DSA-44 verification using precompiles 0x20 (VECOP)
+and 0x21 (SHAKE-256), with packed pubkey storage:
+
+| Verifier | Gas | Speedup |
+|---|---:|---:|
+| Baseline (pure-Yul) | 8,586,886 | 1.00× |
+| NVMpy v3.4 | 3,445,125 | 2.49× |
+| **NVMpy v3.5** | **2,261,255** | **3.80×** |
+
+See `DILITHIUM_BENCH.md` for the full component breakdown and architecture notes.
+
+```bash
+# Run the NIST FIPS 204 KAT
+make test_dilithium_nist
+
+# Run the gasleft-instrumented benchmark
+make bench_dilithium_nist
+```
