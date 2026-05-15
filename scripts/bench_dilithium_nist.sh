@@ -97,7 +97,7 @@ echo "════════════════════════�
 section "Step 1 : Extract KAT data"
 KAT_TMP_DIR=$(mktemp -d /tmp/nvmpy-bench-XXXXXX)
 python3 "$SCRIPT_DIR/scripts/extract_kat.py" "$TEST_SRC" "$KAT_TMP_DIR" 2>&1 | sed 's/^/        /'
-PUBKEY_HEX=$(tr -d '\n' < "$KAT_TMP_DIR/pubkey_data.hex")
+PUBKEY_HEX=$(tr -d '\n' < "$KAT_TMP_DIR/pubkey_packed.hex")
 SIG_HEX=$(tr -d '\n' < "$KAT_TMP_DIR/sig.hex")
 MSG_HEX=$(tr -d '\n' < "$KAT_TMP_DIR/msg.hex")
 ok "KAT extracted"
