@@ -22,7 +22,7 @@ created: 2026-03-12
 This EIP introduces a precompile at address `0x20` that performs elementwise modular arithmetic on vectors of `uint32` elements.
 Nine operations are defined: ADD, SUB, MUL, DOT (dot product), PERMUTE, WHERE (mask-based mux), REPEAT (element stretch), RESHAPE (2D transpose), and STACK (block interleave).
 A built-in gather mechanism controlled by a bit-index parameter maps directly to NTT butterfly layers, eliminating the need for external data permutation.
-The precompile enables on-chain Falcon-512 NTT polynomial multiplication at approximately 40K gas (forward + inverse), compared to 891K gas in pure EVM — a 22× improvement.
+The precompile computes a Falcon-512 forward plus inverse NTT for about 80K gas with the v0.2.0 gas table (43 calls per transform), against 891K gas in pure Yul.
 
 ## Motivation
 
@@ -48,12 +48,12 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 | Constant | Value |
 |---|---|
 | `NVMPY_ADDRESS` | `0x0000000000000000000000000000000000000020` |
-| `NVMPY_BASE_GAS` | `50` |
-| `NVMPY_PER_ELEM_GAS` | `1` |
+| `NVMPY_MAX_LOG_N` | `16` |
+| `NVMPY_INVALID_GAS` | `50` |
 
 ### Input encoding
 
-The input to the precompile is a byte array of length `96 + 8*N` where `N` is a power of 2 and `N >= 2`.
+The input to the precompile is a byte array of length `96 + 8*N` where `N` is a power of 2 and `1 <= N <= 2^NVMPY_MAX_LOG_N`.
 The input is structured as a 96-byte header followed by `2*N` big-endian `uint32` lane values.
 
 | Offset | Size (bytes) | Field | Type | Comment |
@@ -64,19 +64,28 @@ The input is structured as a 96-byte header followed by `2*N` big-endian `uint32
 
 The lane data starts at offset 96 and contains `2*N` big-endian `uint32` values.
 The value `N` is derived as `(input_length - 96) / 8`.
-If `input_length < 104`, or `(input_length - 96)` is not a multiple of 8, or `N` is not a power of 2, the precompile MUST return an empty byte array (indicating failure).
+The input is valid if and only if all of the following hold:
+
+1. `input_length >= 104` and `(input_length - 96)` is a multiple of 8;
+2. `N` is a power of 2 and `N <= 2^NVMPY_MAX_LOG_N`;
+3. bytes 0..30 of `opFlag` are zero and byte 31 is one of the flags below;
+4. `inIndexBit <= log2(N)` (as a 256-bit integer, no truncation);
+5. except for WHERE, `modulus/parameter < 2^32`;
+6. for PERMUTE, `modulus/parameter == 0`.
+
+On an invalid input the precompile call fails: STATICCALL returns 0, no output is produced, and all the gas given to the call is consumed. The gas charged before execution is `NVMPY_INVALID_GAS` when conditions 1 to 3 do not hold.
 
 ### Operations
 
 The `opFlag` field determines the operation.
-The operation is identified by the least significant byte (`opFlag & 0xFF`):
+The operation is identified by byte 31 of `opFlag` (bytes 0..30 MUST be zero):
 
 | Op | Flag byte | Mnemonic | Semantics |
 |---|---|---|---|
 | `0x2B` | `+` | ADD | `C[j] = (A[j] + B[j]) % mod` |
-| `0x2D` | `-` | SUB | `C[j] = (A[j] + mod - B[j]) % mod` |
+| `0x2D` | `-` | SUB | `C[j] = (A[j] - B[j]) mod m` (integer difference, result in `[0, m)`) |
 | `0x2A` | `*` | MUL | `C[j] = (A[j] * B[j]) % mod` |
-| `0x2E` | `.` | DOT | `C[0] = (Σ A[j]*B[j]) % mod` |
+| `0x2E` | `.` | DOT | `C[0] = (Σ A[j]*B[j]) mod m`, `C[1..N-1] = 0` |
 | `0x50` | `P` | PERMUTE | `C[j] = B[A[j]]`, out-of-bounds → 0 |
 | `0x57` | `W` | WHERE | `C[j] = mask_bit(j) ? B[j] : A[j]` |
 | `0x52` | `R` | REPEAT | `C[j] = A[(j * K) / N]` |
@@ -92,7 +101,7 @@ The `modulus/parameter` field has different semantics depending on the operation
 | Operation | `modulus/parameter` | Comment |
 |---|---|---|
 | ADD | Modulus for reduction. 0 = no reduction. | Standard modular arithmetic |
-| SUB | Modulus for reduction. 0 = no reduction. | `C[j] = (A[j] + mod - B[j]) % mod` |
+| SUB | Modulus for reduction. 0 = no reduction. | `C[j] = (A[j] - B[j]) mod m` |
 | MUL | Modulus for reduction. 0 = no reduction. | 64-bit intermediate, then reduce |
 | DOT | Modulus for reduction. 0 = no reduction. | Accumulator ≥ 64-bit |
 | PERMUTE | MUST be 0. | Index-based lookup |
@@ -125,13 +134,14 @@ vector computed from the gathered A and B).
 ### Operation-specific rules
 
 **ADD, SUB, MUL**:
-If `modulus/parameter == 0`, the operation is performed without modular reduction (result is truncated to 32 bits).
-If `modulus/parameter > 0`, all outputs MUST be in `[0, modulus)`.
+Lanes are arbitrary 32-bit values; they need not be reduced modulo `m`.
+If `modulus/parameter == 0`, the result is the exact integer result modulo `2^32`.
+If `modulus/parameter = m > 0`, the result is the exact integer result reduced modulo `m` into `[0, m)` (SUB takes the integer difference `A[j] - B[j]`, so `0 - (2^32 - 1)` gives `1338` modulo 12289). `m = 1` gives 0.
 
 **DOT**:
 The scalar result is placed in `C[0]`.
 All other output elements `C[1..N-1]` MUST be zero.
-The intermediate accumulator MUST use at least 64-bit precision to avoid overflow for inputs up to `N = 1024` and element values up to `2^32 - 1`.
+`C[0]` is the exact sum `Σ A[j]*B[j]` reduced modulo `m`, or modulo `2^32` when `m = 0`; inputs need not be reduced.
 
 **PERMUTE**:
 `A` contains indices, `B` contains data.
@@ -166,30 +176,27 @@ In the NTT butterfly, STACK(K=2, block=2^s) merges the ADD and SUB outputs back 
 ### Gas cost
 
 ```
-gas_cost = NVMPY_BASE_GAS + N * NVMPY_PER_ELEM_GAS
-         = 50 + N
+gas_cost = NVMPY_GAS[op][log2(N)]                      for N <= 1024
+gas_cost = NVMPY_GAS[op][10] * (N / 1024)              for N >  1024
 ```
 
-For `N = 512` (Falcon-512): `gas_cost = 562`.
+`NVMPY_GAS` is a 9 × 11 table indexed by operation and `log2(N)` for `N = 1, 2, 4, ..., 1024`. Each entry is the time of a complete execution of the precompile (input checks, decoding, gather, kernel, encoding) on its worst-case input (`inIndexBit = 0`, unreduced lanes, modulus `2^32 - 5`, STACK on its general path), on the slower of the reference implementations (pure Go and C/AVX2), converted with ecrecover = 3000 gas. Entries are non-decreasing in `N`.
 
-This formula is a conservative default.
-Implementations SHOULD calibrate gas costs against a reference benchmark (e.g., ecrecover at 3000 gas) to reflect actual hardware performance.
+Provisional values (2026-11-27, `precompile/vecop_gas_table.go`):
 
-The following table shows calibrated gas costs measured on an i7-1370P (AVX2), anchored to ecrecover at 3000 gas:
+| Op | N=1 | N=2 | N=4 | N=8 | N=16 | N=32 | N=64 | N=128 | N=256 | N=512 | N=1024 |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| ADD | 14 | 16 | 16 | 21 | 28 | 50 | 95 | 189 | 319 | 679 | 1286 |
+| SUB | 13 | 16 | 18 | 24 | 40 | 58 | 126 | 250 | 496 | 1000 | 2005 |
+| MUL | 13 | 16 | 17 | 24 | 31 | 51 | 91 | 170 | 318 | 650 | 1414 |
+| DOT | 12 | 16 | 19 | 25 | 35 | 50 | 108 | 210 | 409 | 811 | 1608 |
+| PERMUTE | 13 | 15 | 17 | 22 | 29 | 53 | 70 | 145 | 313 | 546 | 1031 |
+| WHERE | 9 | 14 | 17 | 23 | 34 | 55 | 81 | 165 | 316 | 624 | 1162 |
+| REPEAT | 13 | 16 | 16 | 21 | 24 | 41 | 78 | 173 | 319 | 600 | 1208 |
+| RESHAPE | 11 | 16 | 18 | 22 | 35 | 43 | 75 | 159 | 334 | 673 | 1045 |
+| STACK | 14 | 17 | 17 | 23 | 37 | 72 | 137 | 276 | 497 | 985 | 2150 |
 
-| Op | N=4 | N=8 | N=16 | N=32 | N=64 | N=128 | N=256 | N=512 | N=1024 |
-|---|---|---|---|---|---|---|---|---|---|
-| ADD | 9 | 8 | 10 | 12 | 17 | 27 | 47 | 88 | 185 |
-| SUB | 8 | 8 | 10 | 14 | 17 | 27 | 49 | 91 | 186 |
-| MUL | 8 | 8 | 10 | 11 | 17 | 27 | 47 | 86 | 180 |
-| DOT | 8 | 8 | 11 | 11 | 17 | 26 | 46 | 87 | 182 |
-| PERMUTE | 7 | 8 | 9 | 10 | 13 | 19 | 31 | 58 | 117 |
-| WHERE | 6 | 7 | 7 | 8 | 11 | 16 | 26 | 47 | 99 |
-| REPEAT | 8 | 9 | 10 | 17 | 29 | 52 | 100 | 203 | 402 |
-| RESHAPE | 8 | 9 | 11 | 17 | 29 | 54 | 101 | 198 | 395 |
-| STACK | 8 | 8 | 9 | 10 | 13 | 18 | 32 | 60 | 119 |
-
-A future EIP revision MAY adopt hardware-calibrated gas costs once cross-platform benchmarks are available.
+They were measured on a Xeon 2.1 GHz and brought to the i7-1370P anchor (ecrecover 64,318 ns) through kernels left unchanged by the v0.2.0 fixes; `make calibrate` regenerates them on the reference machine. The previous table (kernel-only timing, 86 gas for MUL at N=512) left out decoding, gather and encoding, which dominate the cost of a call, and priced the AVX2 kernel only.
 
 ## Rationale
 
@@ -243,12 +250,7 @@ Using `uint32` rather than `uint256` reduces memory bandwidth by 8× and aligns 
 
 ### Gas formula
 
-The linear formula `50 + N` was chosen as a conservative default.
-The base cost (50) covers input validation and output encoding overhead.
-The per-element cost (1) reflects that the arithmetic kernel scales linearly with N.
-
-Calibration against ecrecover (3000 gas ≈ 54,152 ns on i7-1370P) shows that the actual AVX2 kernel cost for MUL at N=512 is approximately 86 gas — an order of magnitude below the default formula.
-The conservative default ensures that even software-only implementations (no SIMD) remain profitable to execute.
+The gas of a call is set by its slowest path: the per-call work (decoding `2N` lanes, gather, encoding `N` lanes) is linear in `N` and costs more than the arithmetic itself, and nodes without AVX2 run the pure Go kernel. Pricing a kernel-only benchmark of the SIMD path underprices both. The table is indexed by `log2(N)` because `N` is a power of two; the worst-case input is used because the charge cannot depend on lane values or on `inIndexBit` without reading the input twice.
 
 ### Twiddle factor management
 
@@ -261,7 +263,7 @@ All 9 layers of twiddle data (4,128 bytes total) fit in a single `bytes constant
 
 This EIP introduces a new precompile at a currently unused address.
 No existing contracts are affected.
-Contracts that call address `0x20` via `STATICCALL` with data not matching the expected format will receive an empty return (the precompile returns failure for invalid inputs), which is equivalent to the current behavior of calling an empty address.
+Contracts that call address `0x20` with an invalid input get a failed call (STATICCALL returns 0) that consumes the gas given to it. Before activation the same call succeeds with an empty output (empty account), so callers MUST check both the success flag and the output length.
 
 ## Test Cases
 
@@ -290,6 +292,25 @@ lanes:              [1, 2, 3, 4, 10, 20, 30, 40]
 ```
 
 Expected output: `[12280, 12271, 12262, 12253]`.
+
+### SUB on unreduced lanes
+
+```
+opFlag:             0x2D (SUB)
+modulus/parameter:  12289
+inIndexBit:         1
+lanes:              [0, 4294967295, 4294967295, 0]     (N=2: A=[0, 4294967295], B=[4294967295, 0])
+```
+
+Expected output: `[1338, 10951]`.
+
+### Invalid inputs (call fails)
+
+- `N = 3` (input length 96 + 24), or `N = 2^17`;
+- `inIndexBit = log2(N) + 1`, or `inIndexBit = 2^32` (no truncation);
+- `opFlag` with a non-zero byte among bytes 0..30;
+- MUL with `modulus/parameter = 2^32`;
+- PERMUTE with `modulus/parameter != 0`.
 
 ### REPEAT
 
@@ -356,7 +377,8 @@ for layer = 0..8:
 | Implementation | Forward | Inverse | Roundtrip | vs Pure Yul |
 |---|---|---|---|---|
 | Pure Yul (reference) | 427,040 | 463,695 | 890,735 | 1.0× |
-| **NVMpy precompile** | **19,786** | **20,541** | **40,327** | **22.1×** |
+| NVMpy precompile, previous table | 19,786 | 20,541 | 40,327 | 22.1× |
+| **NVMpy precompile, v0.2.0 table** | **39,823** | **39,846** | **79,669** | **11.2×** |
 
 ## Security Considerations
 
@@ -364,18 +386,17 @@ for layer = 0..8:
 
 Implementations MUST produce correct modular results for all valid inputs.
 For moduli up to `2^32 - 1`, intermediate products `A[j] * B[j]` can reach `(2^32 - 1)^2 ≈ 1.8 × 10^19`, which fits in a 64-bit unsigned integer.
-Implementations using Barrett or Montgomery reduction MUST validate correctness against the reference implementation for all supported moduli.
+Implementations using Barrett or Montgomery reduction MUST be bit-exact with the reference on every valid input, including `m = 1`, moduli close to `2^32` and unreduced lanes: two clients that disagree on one output split the chain. The reference repository runs a differential test of the C/AVX2 kernel against the pure Go kernel (`precompile/tests/contracts_vecop_diff_test.go`).
 
 ### Denial of service
 
-The maximum input size is bounded by the gas cost: at `50 + N` gas per call, an attacker cannot invoke the precompile with large N without paying proportional gas.
-The maximum practical N is 1024 (Falcon-1024), costing 1074 gas per call.
+`N` is bounded by `2^NVMPY_MAX_LOG_N` and the gas of a call grows linearly with `N` above 1024. The caller also pays memory expansion for the `96 + 8N` input bytes.
 
 ### Out-of-bounds access
 
 The PERMUTE operation accesses `B[A[j]]`.
 Implementations MUST check that `A[j] < N` and return 0 for out-of-bounds indices.
-No memory outside the input lanes may be accessed.
+No memory outside the input lanes may be accessed. The gather reads blocks of `2^inIndexBit` lanes alternately into A and B; it stays in bounds only because `N` is a power of two and `inIndexBit <= log2(N)`, which is why both are validity conditions and not caller conventions.
 
 ## Copyright
 

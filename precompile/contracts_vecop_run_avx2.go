@@ -2,7 +2,7 @@
 
 package vm
 
-// Run executes the VECOP precompile using the C/AVX2 kernel.
+// Run executes the VECOP precompile with the C/AVX2 kernel (WHERE in Go).
 func (v *vecOpPrecompile) Run(input []byte) ([]byte, error) {
 	op, mod, inBit, in, N, maskBytes, err := vecOpParseInput(input)
 	if err != nil {
@@ -11,10 +11,9 @@ func (v *vecOpPrecompile) Run(input []byte) ([]byte, error) {
 
 	var C []uint32
 	if op == vecOpWhere {
-		// vecop_simple doesn't handle WHERE; use Go kernel
 		C = vecOpKernelWhere(in, N, inBit, maskBytes)
-	} else {
-		C = vecOpCKernelSimple(in, N, inBit, op, mod)
+	} else if C, err = vecOpCKernelSimple(in, N, inBit, op, mod); err != nil {
+		return nil, err
 	}
 
 	return vecOpEncodeBE(C), nil

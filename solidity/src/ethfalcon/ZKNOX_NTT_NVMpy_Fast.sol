@@ -192,6 +192,49 @@ abstract contract ZKNOX_NTT_NVMpy_Fast {
         }
     }
 
+    // ───── Canonical encodings: every coefficient < Q ─────
+    // Without these checks a coefficient c <= 6144 of s2 can be replaced by
+    // c + Q: the NTT reduces it and the centred square is unchanged, so a
+    // second valid encoding of the same signature exists (malleability).
+
+    // Compact polynomial (16 × u16 per word). Even and odd fields are spread
+    // on 32-bit slots; f + (2^16 - Q) sets bit 16 of its slot iff f >= Q.
+    function _compactBelowQ(uint256[] memory a) internal pure returns (bool ok) {
+        assembly ("memory-safe") {
+            let acc := 0
+            let p := add(a, 32)
+            let end := add(p, shl(5, mload(a)))
+            for {} lt(p, end) { p := add(p, 32) } {
+                let w := mload(p)
+                acc := or(acc, or(
+                    add(and(w, 0x0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff),
+                        0x0000cfff0000cfff0000cfff0000cfff0000cfff0000cfff0000cfff0000cfff),
+                    add(and(shr(16, w), 0x0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff),
+                        0x0000cfff0000cfff0000cfff0000cfff0000cfff0000cfff0000cfff0000cfff)))
+            }
+            ok := iszero(and(acc, 0x0001000000010000000100000001000000010000000100000001000000010000))
+        }
+    }
+
+    // Packed polynomial (8 × u32 BE per word, length a multiple of 32).
+    // Lanes spread on 64-bit slots; x + (2^32 - Q) sets bit 32 iff x >= Q.
+    function _packedBelowQ(bytes memory a) internal pure returns (bool ok) {
+        assembly ("memory-safe") {
+            let acc := 0
+            let p := add(a, 32)
+            let end := add(p, mload(a))
+            for {} lt(p, end) { p := add(p, 32) } {
+                let w := mload(p)
+                acc := or(acc, or(
+                    add(and(w, 0x00000000ffffffff00000000ffffffff00000000ffffffff00000000ffffffff),
+                        0x00000000ffffcfff00000000ffffcfff00000000ffffcfff00000000ffffcfff),
+                    add(and(shr(32, w), 0x00000000ffffffff00000000ffffffff00000000ffffffff00000000ffffffff),
+                        0x00000000ffffcfff00000000ffffcfff00000000ffffcfff00000000ffffcfff)))
+            }
+            ok := iszero(and(acc, 0x0000000100000000000000010000000000000001000000000000000100000000))
+        }
+    }
+
     // ───── Compact (uint256[32] of 16×u16) → packed uint32 BE buffer ─────
     // arr is a 32-word compact array. dst is a memory offset where 2048 bytes
     // (512 × uint32 big-endian) will be written.

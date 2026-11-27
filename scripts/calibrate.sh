@@ -1,7 +1,13 @@
 #!/usr/bin/env bash
 # =============================================================================
-# calibrate.sh — Benchmark VECOP, calibrate gas vs ecrecover, generate vecop_gas_table.go
+# calibrate.sh — Benchmark the complete VECOP Run, calibrate gas against
+#                ecrecover, generate precompile/vecop_gas_table.go
 # Usage: ./calibrate.sh [GETH_DIR]
+#
+# Gas of (op, N) = ceil(t * 3000 / t_ecrecover) where t is the median time of
+# BenchmarkVecopRun (worst-case input, see contracts_vecop_run_bench_test.go)
+# on the SLOWER of the two builds: pure Go, and C/AVX2 when available.
+# The time covers the whole Run (checks, decode, gather, kernel, encode).
 # =============================================================================
 set -euo pipefail
 
@@ -10,7 +16,7 @@ source "$SCRIPT_DIR/nvmpy_env.sh"
 GETH_DIR="${1:-$HOME/go-ethereum}"
 VMDIR="$GETH_DIR/core/vm"
 TMPDIR=$(mktemp -d /tmp/nvmpy-calib-XXXXXX)
-trap "rm -rf $TMPDIR" EXIT
+trap 'restore_c; rm -rf "$TMPDIR"' EXIT
 
 B='\033[1m'; G='\033[0;32m'; C='\033[0;36m'; NC='\033[0m'
 ok()   { echo -e "  ${G}PASS${NC}  $*"; }
@@ -19,152 +25,132 @@ die()  { echo -e "\033[0;31m ERR\033[0m  $*"; exit 1; }
 
 [ -f "$VMDIR/evm.go" ] || die "Not a geth tree: $GETH_DIR"
 
+PURE_TAGS=$(echo "$VECOP_GO_TAGS" | sed 's/,*vecop_avx2//')
+HAS_AVX2=0
+echo "$VECOP_GO_TAGS" | grep -q vecop_avx2 && HAS_AVX2=1
+
+# C files are parked here during the pure Go run
+restore_c() {
+    for f in vecop_avx2.c vecop_avx2.h contracts_vecop_ckernel.go; do
+        [ -f "$TMPDIR/parked_$f" ] && mv "$TMPDIR/parked_$f" "$VMDIR/$f"
+    done
+    return 0
+}
+
 echo ""
 echo -e "${B}═══════════════════════════════════════════════════════${NC}"
-echo -e "${B}  NVMpy Gas Calibration${NC}"
+echo -e "${B}  NVMpy Gas Calibration (complete Run)${NC}"
 echo -e "${B}═══════════════════════════════════════════════════════${NC}"
 
 # ── Step 1: Copy files ────────────────────────────────────────────
 echo ""
-echo -e "${B}── Step 1 : Copy benchmark files ──${NC}"
+echo -e "${B}── Step 1 : Copy precompile and benchmark files ──${NC}"
 bash "$SCRIPT_DIR/scripts/gen_default_gas.sh"
 (cd "$GETH_DIR" && git checkout core/vm/gas_table.go 2>/dev/null) || true
-for f in contracts_vecop.go contracts_vecop_run.go vecop_gas_table.go \
-         contracts_vecop_bench_test.go contracts_vecop_cbench_test.go \
-         contracts_vecop_ckernel.go contracts_vecop_test.go \
-         precompile_fast.c precompile_fast.h; do
-    [ -f "$SCRIPT_DIR/precompile/$f" ] && cp "$SCRIPT_DIR/precompile/$f" "$VMDIR/"
+for f in contracts_vecop.go contracts_vecop_run.go contracts_vecop_run_avx2.go vecop_gas_table.go; do
+    cp "$SCRIPT_DIR/precompile/$f" "$VMDIR/"
 done
-if [ -f "$VMDIR/vecop_avx2.c" ]; then
+for f in contracts_vecop_run_bench_test.go contracts_vecop_spec_test.go; do
+    cp "$SCRIPT_DIR/precompile/tests/$f" "$VMDIR/"
+done
+rm -f "$VMDIR/precompile_fast.c" "$VMDIR/precompile_fast.h"
+if [ "$HAS_AVX2" = 1 ]; then
     cp "$SCRIPT_DIR/precompile/precompile_fast.c" "$VMDIR/vecop_avx2.c"
     cp "$SCRIPT_DIR/precompile/precompile_fast.h" "$VMDIR/vecop_avx2.h"
-    sed -i 's/precompile_fast.h/vecop_avx2.h/' "$VMDIR/contracts_vecop_ckernel.go"
-    rm -f "$VMDIR/precompile_fast.c" "$VMDIR/precompile_fast.h"
+    cp "$SCRIPT_DIR/precompile/contracts_vecop_ckernel.go" "$VMDIR/"
+    cp "$SCRIPT_DIR/precompile/tests/contracts_vecop_diff_test.go" "$VMDIR/"
 fi
-ok "Files copied"
+ok "Files copied (AVX2: $HAS_AVX2)"
+
+cd "$GETH_DIR"
 
 # ── Step 2: ecrecover reference ───────────────────────────────────
 echo ""
 echo -e "${B}── Step 2 : ecrecover benchmark ──${NC}"
-cd "$GETH_DIR"
 CGO_ENABLED=1 go test -run='^$' \
     -bench='BenchmarkPrecompiledEcrecover' -benchtime=1s -count=3 -cpu=1 \
     -tags "$VECOP_GO_TAGS" ./core/vm/ 2>&1 | tee "$TMPDIR/ec.txt" | grep "Benchmark"
-
 EC_NS=$(grep "BenchmarkPrecompiled" "$TMPDIR/ec.txt" | awk '{print $3}' | sort -n | awk 'NR==2{print}')
 [ -z "$EC_NS" ] && die "ecrecover benchmark failed"
-echo "  Median: ${EC_NS} ns = 3000 gas"
 ok "Reference: 1 gas = $(python3 -c "print(f'{float(${EC_NS})/3000:.2f}')") ns"
 
-# ── Step 3: C/AVX2 kernel benchmarks ─────────────────────────────
+# ── Step 3: tests, then Run benchmarks on both builds ─────────────
 echo ""
-echo -e "${B}── Step 3 : Kernel benchmarks ──${NC}"
-KERNEL="C/AVX2"
-CGO_ENABLED=1 go test -run='^$' \
-    -bench='BenchmarkCKernel' -benchtime=500ms -count=3 -cpu=1 \
-    -tags "$VECOP_GO_TAGS" ./core/vm/ 2>&1 | tee "$TMPDIR/bench.txt" | grep "Benchmark" || true
-
-if ! grep -q "BenchmarkCKernel" "$TMPDIR/bench.txt" 2>/dev/null; then
-    info "C/AVX2 not available, using Go kernel"
-    KERNEL="Go"
-    CGO_ENABLED=1 go test -run='^$' \
-        -bench='BenchmarkGoKernel' -benchtime=500ms -count=3 -cpu=1 \
-        -tags "$VECOP_GO_TAGS" ./core/vm/ 2>&1 | tee "$TMPDIR/bench.txt" | grep "Benchmark" || true
+echo -e "${B}── Step 3 : VECOP tests and Run benchmarks ──${NC}"
+if [ "$HAS_AVX2" = 1 ]; then
+    CGO_ENABLED=1 go test -count=1 -run='TestVecOp' -tags "$VECOP_GO_TAGS" ./core/vm/ | tail -1
+    CGO_ENABLED=1 go test -run='^$' -bench='BenchmarkVecopRun' -benchtime=500ms -count=3 -cpu=1 \
+        -tags "$VECOP_GO_TAGS" ./core/vm/ 2>&1 | tee "$TMPDIR/run_avx2.txt" | grep -c "ns/op" \
+        | xargs -I{} echo "    {} AVX2 samples"
+    for f in vecop_avx2.c vecop_avx2.h contracts_vecop_ckernel.go; do
+        mv "$VMDIR/$f" "$TMPDIR/parked_$f"
+    done
+    rm -f "$VMDIR/contracts_vecop_diff_test.go"
 fi
-ok "$KERNEL kernel benchmarks complete"
+CGO_ENABLED=1 go test -count=1 -run='TestVecOp' -tags "$PURE_TAGS" ./core/vm/ | tail -1
+CGO_ENABLED=1 go test -run='^$' -bench='BenchmarkVecopRun' -benchtime=500ms -count=3 -cpu=1 \
+    -tags "$PURE_TAGS" ./core/vm/ 2>&1 | tee "$TMPDIR/run_go.txt" | grep -c "ns/op" \
+    | xargs -I{} echo "    {} pure Go samples"
+restore_c
+ok "Run benchmarks complete"
 
-# ── Step 4: Generate vecop_gas_table.go ─────────────────────────────────
+# ── Step 4: Generate vecop_gas_table.go ───────────────────────────
 echo ""
 echo -e "${B}── Step 4 : Generate vecop_gas_table.go ──${NC}"
-
-python3 << PYEOF
-import re, os
+python3 - "$EC_NS" "$TMPDIR" "$SCRIPT_DIR/precompile/vecop_gas_table.go" << 'PYEOF'
+import re, sys, os, statistics
 from math import ceil
-
-ec_ns = float("$EC_NS")
+ec_ns, tmp, out = float(sys.argv[1]), sys.argv[2], sys.argv[3]
 gas_per_ns = 3000.0 / ec_ns
-kernel = "$KERNEL"
+names = ["ADD", "SUB", "MUL", "DOT", "PERMUTE", "WHERE", "REPEAT", "RESHAPE", "STACK"]
 
-ops = {"Add": 0, "Sub": 1, "Mul": 2, "Dot": 3, "Permute": 4, "Where": 5, "Reshape": 7, "Rep": 6, "Stack": 8}
-sizes = [4, 8, 16, 32, 64, 128, 256, 512, 1024]
-op_names = ["ADD", "SUB", "MUL", "DOT", "PERMUTE", "WHERE", "REPEAT", "RESHAPE", "STACK"]
+def load(path):
+    d = {}
+    if not os.path.exists(path):
+        return d
+    for line in open(path):
+        m = re.search(r'VecopRun/OP=(\w+)/N=(\d+)\S*\s+\d+\s+([\d.]+)\s+ns/op', line)
+        if m:
+            d.setdefault((m.group(1), int(m.group(2))), []).append(float(m.group(3)))
+    return {k: statistics.median(v) for k, v in d.items()}
 
-results = {}
-with open("$TMPDIR/bench.txt") as f:
-    for line in f:
-        m = re.search(r'Kernel(\w+)/N=(\d+)', line)
-        if not m: continue
-        m2 = re.search(r'(\d+\.?\d*)\s+ns/op', line)
-        if not m2: continue
-        key = (m.group(1), int(m.group(2)))
-        results.setdefault(key, []).append(float(m2.group(1)))
-
+go, avx = load(f"{tmp}/run_go.txt"), load(f"{tmp}/run_avx2.txt")
 table = {}
-for (op_name, size), ns_list in results.items():
-    ns_list.sort()
-    gas = max(1, int(ceil(ns_list[len(ns_list)//2] * gas_per_ns)))
-    for name, idx in ops.items():
-        if op_name.startswith(name):
-            table.setdefault(idx, {})[size] = gas
-            break
+for op in names:
+    row = []
+    for k in range(11):
+        N = 1 << k
+        t = max(go.get((op, N), 0.0), avx.get((op, N), 0.0))
+        if t == 0.0:
+            sys.exit(f"missing benchmark {op} N={N}")
+        row.append(max(1, ceil(t * gas_per_ns)))
+    for k in range(1, 11):          # non-decreasing in N
+        row[k] = max(row[k], row[k - 1])
+    table[op] = row
 
-for op in range(9):
-    table.setdefault(op, {})
-    for s in sizes:
-        if s not in table[op]:
-            table[op][s] = 50 + s
+print(f"\n  ecrecover={ec_ns:.0f} ns  1 gas={1/gas_per_ns:.2f} ns  builds: Go{' + AVX2' if avx else ''}")
+print("  " + f"{'Op':<9}" + "".join(f"{'N='+str(1<<k):>8}" for k in range(11)))
+for op in names:
+    print("  " + f"{op:<9}" + "".join(f"{g:>8}" for g in table[op]))
 
-# Print table
-print(f"\n  ecrecover={ec_ns:.0f}ns  1 gas={1/gas_per_ns:.2f}ns  kernel={kernel}")
-print(f"\n  {'Op':<10}", end="")
-for s in sizes: print(f"  N={s:>4}", end="")
-print()
-print("  " + "-" * 90)
-for op in range(9):
-    print(f"  {op_names[op]:<10}", end="")
-    for s in sizes: print(f"  {table[op].get(s, 0):>6}", end="")
-    print()
-
-# Generate Go source
-go_src = f'''// vecop_gas_table.go — Calibrated gas costs for VECOP operations
+rows = "\n".join("\t{%s}, // %s" % (", ".join(map(str, table[op])), op) for op in names)
+open(out, "w").write(f"""// vecop_gas_table.go -- gas of one VECOP call (complete Run), N = 2^0 .. 2^10
 //
-// AUTO-GENERATED by \x60make calibrate\x60. Do not edit manually.
-// Kernel: {kernel} | ecrecover: {ec_ns:.0f} ns = 3000 gas | 1 gas = {1/gas_per_ns:.2f} ns
+// AUTO-GENERATED by `make calibrate` (scripts/calibrate.sh). Do not edit manually.
+// Columns: N = 1, 2, 4, ..., 1024. Above 1024, VecopLookupGas extrapolates linearly.
+// BenchmarkVecopRun worst case, max of pure Go{' and C/AVX2' if avx else ''} builds.
+// ecrecover: {ec_ns:.0f} ns = 3000 gas | 1 gas = {1/gas_per_ns:.2f} ns
 
 package vm
 
-var vecopGasPerOp = [9][10]uint64{{
-'''
-for op in range(9):
-    vals = ", ".join(str(table[op].get(s, 50+s)) for s in sizes)
-    go_src += f'\t{{{vals}}}, // {op_names[op]}\n'
-go_src += '''}
-
-var vecopGasCalibrated = true
-
-func VecopLookupGas(op int, N int) uint64 {
-	if op < 0 || op > 8 {
-		return 50 + uint64(N)
-	}
-	if N >= 4 && N <= 1024 {
-		idx := 0
-		for v := N; v > 4; v >>= 1 {
-			idx++
-		}
-		if idx < 9 {
-			return vecopGasPerOp[op][idx]
-		}
-	}
-	return vecopGasPerOp[op][8] * uint64(N) / 1024
-}
-'''
-
-for path in ["$SCRIPT_DIR/precompile/vecop_gas_table.go", "$VMDIR/vecop_gas_table.go"]:
-    with open(path, 'w') as f:
-        f.write(go_src)
-    print(f"  Written: {path}")
+var vecopGasPerOp = [9][11]uint64{{
+{rows}
+}}
+""")
 PYEOF
 
+command -v gofmt >/dev/null && gofmt -w "$SCRIPT_DIR/precompile/vecop_gas_table.go"
+cp "$SCRIPT_DIR/precompile/vecop_gas_table.go" "$VMDIR/"
 ok "vecop_gas_table.go generated"
 
 echo ""

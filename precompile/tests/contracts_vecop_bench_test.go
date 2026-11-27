@@ -27,7 +27,7 @@ func benchGoKernel(b *testing.B, op int, N int) {
 	}
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		_ = vecOpKernelGo(in, N, 9, op, mod)
+		_ = vecOpKernelGo(in, N, benchInBit(N), op, mod)
 	}
 }
 
@@ -67,7 +67,7 @@ func BenchmarkGoKernelWhere(b *testing.B) {
 			mask[31] = 0x55
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				_ = vecOpKernelWhere(in, n, 9, mask)
+				_ = vecOpKernelWhere(in, n, benchInBit(n), mask)
 			}
 		})
 	}
@@ -86,4 +86,15 @@ func BenchmarkGoKernelStack(b *testing.B) {
 	for _, n := range sizes {
 		b.Run(fmt.Sprintf("N=%d", n), func(b *testing.B) { benchGoKernel(b, vecOpStack, n) })
 	}
+}
+
+// benchInBit is the largest valid inBit for N (identity split, as in the NTT
+// MUL calls); the lower values exercise the gather and cost more, see
+// BenchmarkVecopRun.
+func benchInBit(N int) uint32 {
+	b := uint32(0)
+	for 1<<(b+1) <= N {
+		b++
+	}
+	return b
 }

@@ -1,6 +1,6 @@
 # Falcon-512 NIST verification via NVMpy
 
-NIST FIPS 205 compliant Falcon-512 signature verification, accelerated by:
+NIST Falcon round-3 compliant Falcon-512 signature verification, accelerated by:
 - **NVMpy precompile** (0x20) for the modular vector arithmetic (NTT)
 - **SHAKE-256 precompile** (0x21) for the NIST-mandated hash-to-point XOF
 
@@ -11,7 +11,7 @@ NIST-compliant by construction (verified against the official KAT vectors).
 ## Compliance result
 
 ```
-🎯 NIST FIPS 205 compliance: 100/100 vectors validated
+🎯 NIST Falcon round-3 compliance: 100/100 vectors validated
    File: falcon512-KAT.rsp (NIST round 3 KAT submission)
 ```
 
@@ -123,7 +123,7 @@ cross-contract calls beyond the two precompiles:
 | NTT precompile | 0x20 (NVMpy) | 0x20 (NVMpy) |
 | NTT gas | 16,500 fwd / 16,500 inv | identical |
 | Total verify gas | 370,790 | 373,632 |
-| NIST FIPS 205 compliant | ❌ | ✅ |
+| NIST Falcon round-3 compliant | ❌ | ✅ |
 
 The NIST overhead is +2,842 gas (+0.77%). With the SHAKE-256 precompile
 available, NIST compliance has effectively no gas cost.

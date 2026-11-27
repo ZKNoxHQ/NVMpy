@@ -222,7 +222,7 @@ fi
 
 echo ""
 if [ "$KAT_FAIL" -eq 0 ] && [ "$KAT_PASS" -ge "$MAX_VECTORS" ]; then
-    echo -e "  ${G}${B}🎯 NIST FIPS 205 compliance: ALL ${KAT_PASS}/${i} vectors validated${N}"
+    echo -e "  ${G}${B}🎯 NIST Falcon round-3 compliance: ALL ${KAT_PASS}/${i} vectors validated${N}"
     exit 0
 else
     echo -e "  ${R}${B}❌ Some vectors failed (${KAT_FAIL} failed out of ${i})${N}"

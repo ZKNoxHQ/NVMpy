@@ -32,6 +32,7 @@ contract ZKNOX_falcon_NVMpy is ZKNOX_NTT_NVMpy_Fast {
         if (salt.length != 40) revert("invalid salt length");
         if (s2.length != FALCON_S256) revert("invalid s2 length");
         if (ntth.length != FALCON_S256) revert("invalid ntth length");
+        if (!_compactBelowQ(s2) || !_compactBelowQ(ntth)) return false;
 
         // Single scratch buffer (B). hashed is written in expanded form
         // (16 KB, 512 × uint256) at B+18432 — this is the fastest writer and
@@ -68,6 +69,7 @@ contract ZKNOX_falcon_NVMpy is ZKNOX_NTT_NVMpy_Fast {
         if (s2.length != FALCON_S256) revert("invalid s2 length");
         if (ntth.length != FALCON_S256) revert("invalid ntth length");
         if (hashed.length != FALCON_S256) revert("invalid hashed length");
+        if (!_compactBelowQ(s2) || !_compactBelowQ(ntth)) return false;
 
         uint256 B;
         assembly ("memory-safe") {
@@ -170,6 +172,7 @@ contract ZKNOX_falcon_NVMpy is ZKNOX_NTT_NVMpy_Fast {
         if (salt.length != 40) revert("invalid salt length");
         if (s2Packed.length != 2048) revert("invalid s2 length");
         if (ntthPacked.length != 2048) revert("invalid ntth length");
+        if (!_packedBelowQ(s2Packed) || !_packedBelowQ(ntthPacked)) return false;
 
         uint256 B;
         assembly ("memory-safe") {
@@ -181,12 +184,10 @@ contract ZKNOX_falcon_NVMpy is ZKNOX_NTT_NVMpy_Fast {
         _hashToPointNIST_inline(salt, h, hashedOff);
 
         // Direct memcpy of the pre-packed inputs into NTT slots (no unpack).
-        assembly ("memory-safe") {
-            mcopy(add(B, 2144), add(s2Packed, 32), 2048)
-            mcopy(add(B, 4192), add(ntthPacked, 32), 2048)
-        }
-
+        assembly ("memory-safe") { mcopy(add(B, 2144), add(s2Packed, 32), 2048) }
         _nttFwdPacked(B);
+        // the forward NTT uses B+4192.. as scratch: load the key after it
+        assembly ("memory-safe") { mcopy(add(B, 4192), add(ntthPacked, 32), 2048) }
         _vecMulModPacked(B);
         assembly ("memory-safe") { mcopy(add(B, 2144), add(B, 8288), 2048) }
         _nttInvPacked(B);
@@ -209,6 +210,7 @@ contract ZKNOX_falcon_NVMpy is ZKNOX_NTT_NVMpy_Fast {
         if (s2Packed.length != 2048) revert("invalid s2 length");
         if (ntthPacked.length != 2048) revert("invalid ntth length");
         if (hashedPacked.length != 2048) revert("invalid hashed length");
+        if (!_packedBelowQ(s2Packed) || !_packedBelowQ(ntthPacked)) return false;
 
         uint256 B;
         assembly ("memory-safe") {
@@ -216,12 +218,10 @@ contract ZKNOX_falcon_NVMpy is ZKNOX_NTT_NVMpy_Fast {
             mstore(0x40, add(B, 16384))
         }
 
-        assembly ("memory-safe") {
-            mcopy(add(B, 2144), add(s2Packed, 32), 2048)
-            mcopy(add(B, 4192), add(ntthPacked, 32), 2048)
-        }
-
+        assembly ("memory-safe") { mcopy(add(B, 2144), add(s2Packed, 32), 2048) }
         _nttFwdPacked(B);
+        // the forward NTT uses B+4192.. as scratch: load the key after it
+        assembly ("memory-safe") { mcopy(add(B, 4192), add(ntthPacked, 32), 2048) }
         _vecMulModPacked(B);
         assembly ("memory-safe") { mcopy(add(B, 2144), add(B, 8288), 2048) }
         _nttInvPacked(B);
@@ -250,12 +250,10 @@ contract ZKNOX_falcon_NVMpy is ZKNOX_NTT_NVMpy_Fast {
             mstore(0x40, add(B, 16384))
         }
 
-        assembly ("memory-safe") {
-            mcopy(add(B, 2144), add(s2Packed, 32), 2048)
-            mcopy(add(B, 4192), add(ntthPacked, 32), 2048)
-        }
-
+        assembly ("memory-safe") { mcopy(add(B, 2144), add(s2Packed, 32), 2048) }
         _nttFwdPacked(B);
+        // the forward NTT uses B+4192.. as scratch: load the key after it
+        assembly ("memory-safe") { mcopy(add(B, 4192), add(ntthPacked, 32), 2048) }
         _vecMulModPacked(B);
         assembly ("memory-safe") { mcopy(add(B, 2144), add(B, 8288), 2048) }
         _nttInvPacked(B);
@@ -424,11 +422,10 @@ contract ZKNOX_falcon_NVMpy is ZKNOX_NTT_NVMpy_Fast {
             mstore(0x40, add(B, 16384))
         }
         uint256 g0 = gasleft();
-        assembly ("memory-safe") {
-            mcopy(add(B, 2144), add(s2Packed, 32), 2048)
-            mcopy(add(B, 4192), add(ntthPacked, 32), 2048)
-        }
+        assembly ("memory-safe") { mcopy(add(B, 2144), add(s2Packed, 32), 2048) }
         _nttFwdPacked(B);
+        // the forward NTT uses B+4192.. as scratch: load the key after it
+        assembly ("memory-safe") { mcopy(add(B, 4192), add(ntthPacked, 32), 2048) }
         _vecMulModPacked(B);
         assembly ("memory-safe") { mcopy(add(B, 2144), add(B, 8288), 2048) }
         _nttInvPacked(B);
@@ -543,7 +540,7 @@ contract ZKNOX_falcon_NVMpy is ZKNOX_NTT_NVMpy_Fast {
     // hashToPoint NIST variants — SHAKE-256 via precompile 0x21
     //
     // These replace the Keccak-CTR variants from ethfalcon. They produce
-    // the NIST FIPS 205 compliant output (matches ZKNOX_HashToPoint.sol's
+    // the NIST Falcon round-3 compliant output (matches ZKNOX_HashToPoint.sol's
     // hashToPointNIST from the falcon repo).
     //
     // Algorithm:

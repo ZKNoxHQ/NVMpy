@@ -49,12 +49,12 @@ rm -f "$VMDIR/contracts_vecop_cbench_test.go"
 
 # AVX2: install C kernel; otherwise remove it
 if echo "$VECOP_GO_TAGS" | grep -q vecop_avx2; then
-    cp "$SCRIPT_DIR/precompile/precompile_fast.c" "$VMDIR/"
-    cp "$SCRIPT_DIR/precompile/precompile_fast.h" "$VMDIR/"
+    cp "$SCRIPT_DIR/precompile/precompile_fast.c" "$VMDIR/vecop_avx2.c"
+    cp "$SCRIPT_DIR/precompile/precompile_fast.h" "$VMDIR/vecop_avx2.h"
     cp "$SCRIPT_DIR/precompile/contracts_vecop_ckernel.go" "$VMDIR/"
     info "AVX2 kernel installed"
 else
-    rm -f "$VMDIR/precompile_fast.c" "$VMDIR/precompile_fast.h"
+    rm -f "$VMDIR/precompile_fast.c" "$VMDIR/precompile_fast.h" "$VMDIR/vecop_avx2.c" "$VMDIR/vecop_avx2.h"
     rm -f "$VMDIR/contracts_vecop_ckernel.go"
 fi
 cd "$GETH_DIR"

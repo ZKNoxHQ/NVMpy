@@ -68,7 +68,7 @@ function splitToHex(bytes32 x) pure returns (uint16[16] memory res) {
 }
 
 /// @notice Hash message to polynomial point using NIST-compliant SHAKE256 XOF
-/// @dev Implements NIST FIPS 205 hash-to-point using SHAKE256 as the extendable output function
+/// @dev Implements NIST Falcon round-3 hash-to-point using SHAKE256 as the extendable output function
 /// @dev Samples 16-bit values and accepts those < kq=61445, reducing mod q=12289
 /// @param salt 40-byte salt value for domain separation (note: salt and msgHash order swapped vs EVM version)
 /// @param msgHash 32-byte message hash

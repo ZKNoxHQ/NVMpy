@@ -1,3 +1,5 @@
+//go:build vecop_avx2
+
 package vm
 
 import (
@@ -25,7 +27,7 @@ func benchCKernel(b *testing.B, op int, N int) {
 	}
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		_ = vecOpCKernelSimple(in, N, 9, op, mod)
+		_, _ = vecOpCKernelSimple(in, N, benchInBit(N), op, mod)
 	}
 }
 
@@ -65,7 +67,7 @@ func BenchmarkCKernelWhere(b *testing.B) {
 			mask[31] = 0x55
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				_ = vecOpKernelWhere(in, n, 9, mask)
+				_ = vecOpKernelWhere(in, n, benchInBit(n), mask)
 			}
 		})
 	}

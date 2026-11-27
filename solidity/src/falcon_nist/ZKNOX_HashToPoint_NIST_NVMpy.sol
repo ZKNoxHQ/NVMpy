@@ -4,7 +4,7 @@ pragma solidity ^0.8.25;
 
 // ZKNOX_HashToPoint_NIST_NVMpy
 //
-// NIST FIPS 205 hash-to-point implementation that delegates SHAKE-256 to the
+// NIST Falcon round-3 hash-to-point implementation that delegates SHAKE-256 to the
 // NVMpy SHAKE precompile at address 0x21 instead of running Keccak-f[1600] in
 // pure EVM bytecode.
 //

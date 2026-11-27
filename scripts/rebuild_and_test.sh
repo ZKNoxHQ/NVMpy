@@ -54,13 +54,15 @@ rm -f "$VMDIR/contracts_vecop_cgo.go"
 
 # AVX2: install C kernel
 if echo "$VECOP_GO_TAGS" | grep -q vecop_avx2; then
-    cp "$SCRIPT_DIR/precompile/precompile_fast.c" "$VMDIR/"
-    cp "$SCRIPT_DIR/precompile/precompile_fast.h" "$VMDIR/"
+    rm -f "$VMDIR/precompile_fast.c" "$VMDIR/precompile_fast.h"
+    cp "$SCRIPT_DIR/precompile/precompile_fast.c" "$VMDIR/vecop_avx2.c"
+    cp "$SCRIPT_DIR/precompile/precompile_fast.h" "$VMDIR/vecop_avx2.h"
     cp "$SCRIPT_DIR/precompile/contracts_vecop_ckernel.go" "$VMDIR/"
+    cp "$SCRIPT_DIR/precompile/tests/contracts_vecop_diff_test.go" "$VMDIR/"
     info "Copied precompile Go + C/AVX2 kernel files"
 else
-    rm -f "$VMDIR/precompile_fast.c" "$VMDIR/precompile_fast.h"
-    rm -f "$VMDIR/contracts_vecop_ckernel.go"
+    rm -f "$VMDIR/precompile_fast.c" "$VMDIR/precompile_fast.h" "$VMDIR/vecop_avx2.c" "$VMDIR/vecop_avx2.h"
+    rm -f "$VMDIR/contracts_vecop_ckernel.go" "$VMDIR/contracts_vecop_diff_test.go"
     info "Copied precompile Go files (pure Go mode)"
 fi
 
@@ -96,6 +98,7 @@ echo -e "${BOLD}── Step 2 : Go unit tests ──${NC}"
 
 if [ -f "$SCRIPT_DIR/precompile/tests/contracts_vecop_test.go" ]; then
     cp "$SCRIPT_DIR/precompile/tests/contracts_vecop_test.go" "$VMDIR/"
+    cp "$SCRIPT_DIR/precompile/tests/contracts_vecop_spec_test.go" "$VMDIR/"
     cd "$GETH_DIR"
     go test -tags "$VECOP_GO_TAGS" -run TestVecOp -count=1 ./core/vm/ 2>&1 | tail -5
     ok "Go tests passed"

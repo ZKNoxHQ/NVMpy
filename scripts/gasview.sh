@@ -31,7 +31,7 @@ else
 fi
 
 # Extract metadata from comment
-META=$(head -5 "$TABLE" | grep "Kernel:\|ecrecover" || echo "  (no metadata)")
+META=$(head -12 "$TABLE" | grep "ecrecover\|PROVISIONAL\|builds" || echo "  (no metadata)")
 echo "  $META"
 echo ""
 
@@ -39,15 +39,15 @@ echo ""
 python3 << PYEOF
 import re
 
-sizes = [4, 8, 16, 32, 64, 128, 256, 512, 1024]
-op_names = ["ADD", "SUB", "MUL", "DOT", "PERMUTE", "WHERE", "REPEAT", "RESHAPE"]
+sizes = [1 << k for k in range(11)]
+op_names = ["ADD", "SUB", "MUL", "DOT", "PERMUTE", "WHERE", "REPEAT", "RESHAPE", "STACK"]
 
 with open("$TABLE") as f:
     src = f.read()
 
 # Extract arrays
 rows = re.findall(r'\{([\d, ]+)\}', src)
-if len(rows) < 7:
+if len(rows) < 9:
     print("  Could not parse gas table")
     exit(1)
 
@@ -57,7 +57,7 @@ for s in sizes:
 print()
 print("  " + "-" * 90)
 
-for i, row in enumerate(rows[:8]):
+for i, row in enumerate(rows[:9]):
     vals = [int(v.strip()) for v in row.split(',') if v.strip()]
     print(f"  {op_names[i]:<10}", end="")
     for j, s in enumerate(sizes):
@@ -70,10 +70,10 @@ for i, row in enumerate(rows[:8]):
 # Show extrapolation example
 print()
 print("  Extrapolation for N > 1024:")
-for i, row in enumerate(rows[:8]):
+for i, row in enumerate(rows[:9]):
     vals = [int(v.strip()) for v in row.split(',') if v.strip()]
-    if len(vals) >= 9:
-        g1024 = vals[8]
+    if len(vals) >= 11:
+        g1024 = vals[10]
         g2048 = g1024 * 2048 // 1024
         print(f"    {op_names[i]}: N=2048 → {g2048} gas  (linear from N=1024={g1024})")
 PYEOF
