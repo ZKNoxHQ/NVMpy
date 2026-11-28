@@ -103,3 +103,48 @@ ETHFALCON.
 Un seul encodage valide par signature, ce dont dépendent les protections
 contre le rejeu indexées sur le hash de la signature. Coût : quelques milliers
 de gas par vérification.
+
+## ADR-006 — Une exécution en une passe partagée par le precompile et l'opcode
+
+**Statut** : accepté (v0.3.0)
+
+**Contexte**
+Depuis l'ADR-003, le gas suit le temps du `Run` complet sur le build le plus
+lent. Mesuré : décodage des lanes, gather et encodage prenaient environ 70 %
+du temps d'un MUL à N = 512 en pur Go, avec 5 allocations ; l'arithmétique,
+moins de 1 µs. L'opcode refaisait le même travail (copie de la mémoire, échange
+d'octets en Go, cgo, recopie). La spécification ne change pas.
+
+**Décision**
+Une fonction `vecOpExecBE(lanes, out, ...)` lit les lanes big-endian en place,
+calcule et écrit la sortie en une passe : `vecOpExecBEGo` sur le build pur Go,
+`vecop_run_be` en C avec `-tags vecop_avx2`. `Run` l'appelle sur l'entrée de
+l'appel, l'opcode sur la mémoire EVM (sortie directe sans recouvrement, tampon
+sinon). L'opcode n'a plus de cgo ni de noyau C à lui. `vecOpKernelGo` reste la
+référence simple des tests.
+
+**Conséquences**
+Table divisée par 1,7 à 5 selon l'opération (NTT Falcon : ~27 k → ~8 k de
+table). L'arithmétique devient sans branche dépendante des données, donc le
+pire cas de calibration coïncide avec le cas courant. L'opcode coûte la même
+table que le precompile alors qu'il fait moins de travail (pas de copie) ; une
+table propre à l'opcode demanderait une modification de spécification.
+
+## ADR-007 — Opérandes de l'opcode validés comme le precompile, mémoire facturée
+
+**Statut** : accepté (v0.3.0)
+
+**Contexte**
+`opVecop` tronquait op, inBit et mod, ignorait le code d'erreur du noyau et
+ne facturait pas l'expansion mémoire ; WHERE recevait un masque tronqué.
+
+**Décision**
+Mêmes règles de validité que le precompile (ADR-001) : opérande invalide →
+1 empilé, mémoire intacte. WHERE prend le mot `mod` de 32 octets comme masque,
+comme le mot de 32 octets de l'entrée du precompile. Gas = expansion mémoire
+(`memoryGasCost`) + `VecopLookupGas`, tailles par `calcMemSize64`.
+
+**Conséquences**
+L'opcode suit sa propre convention d'erreur (0/1 empilé) avec les règles du
+precompile. À noter pour un rebase sur geth ≥ v1.17 : les fonctions de gas y
+renvoient `GasCosts`.

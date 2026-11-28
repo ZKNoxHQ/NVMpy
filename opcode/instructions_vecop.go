@@ -1,108 +1,131 @@
 // instructions_vecop.go -- VECOP opcode (0x4c) EVM handler
-// Spec: 6 stack items, output N (not 2N), uses vecop_simple().
+// Spec: 6 stack items, output N (not 2N).
 //
 // Stack (6 pops, 1 push):
 //   inOffset | inLen | outOffset | inBit | op | mod
 //
 // ops: 0=ADD 1=SUB 2=MUL 3=DOT 4=PERMUTE 5=WHERE 6=REPEAT 7=RESHAPE 8=STACK
+//
+// Pushes 0 on success, 1 on an invalid operand (memory left unchanged).
+// Valid operands are those of the precompile (contracts_vecop.go):
+// N = inLen/8 a power of two <= 2^16, inBit <= log2 N, op <= 8,
+// mod < 2^32 (WHERE: the 256-bit mod word is the 32-byte mask),
+// PERMUTE with mod = 0.
+//
+// The 2N big-endian lanes are processed in place in EVM memory by
+// vecOpExecBE, shared with the precompile (pure Go, or C/AVX2 with
+// -tags vecop_avx2): no copy of the input, and the N output lanes are
+// written straight into memory unless the output range overlaps the input,
+// in which case they go through a temporary buffer. No cgo in this file.
+//
+// Gas = memory expansion + VecopLookupGas(op, N), the precompile table.
+// geth >= v1.17 returns GasCosts from gas functions: wrap the result as
+// GasCosts{ExecutionGas: gas} when rebasing.
 
 package vm
 
-// #cgo CFLAGS: -mavx2 -O3 -march=native
-// #include "vecop_avx2.h"
-// #include <stdlib.h>
-import "C"
 import (
-	"encoding/binary"
 	"math/bits"
-	"unsafe"
 
 	"github.com/holiman/uint256"
 )
 
-// gasVecop: gas from lookup table, indexed by op and N
-func gasVecop(evm *EVM, contract *Contract, stack *Stack, mem *Memory, memExpansion uint64) (uint64, error) {
-	inLen := stack.Back(1).Uint64()
-	N := int(inLen / 8)
-	op := int(stack.Back(4).Uint64())
-	return VecopLookupGas(op, N), nil
+// vecOpOpcodeShape returns N and log2 N for a valid inLen.
+func vecOpOpcodeShape(inLen uint64) (int, uint32, bool) {
+	if inLen == 0 || inLen%8 != 0 {
+		return 0, 0, false
+	}
+	n := inLen / 8
+	if n > vecOpMaxN || n&(n-1) != 0 {
+		return 0, 0, false
+	}
+	return int(n), uint32(bits.TrailingZeros64(n)), true
 }
 
-// memoryVecop: upper bound = max(inOffset+inLen, outOffset+inLen/2)
-func memoryVecop(stack *Stack) (uint64, bool) {
-	inOffset := stack.Back(0).Uint64()
-	inLen := stack.Back(1).Uint64()
-	outOffset := stack.Back(2).Uint64()
-	outLen := inLen / 2 // N output
+// gasVecop: memory expansion + table cost; an invalid operand costs
+// vecOpInvalidGas (the handler then pushes 1).
+func gasVecop(evm *EVM, contract *Contract, stack *Stack, mem *Memory, memorySize uint64) (uint64, error) {
+	gas, err := memoryGasCost(mem, memorySize)
+	if err != nil {
+		return 0, err
+	}
+	g := uint64(vecOpInvalidGas)
+	if inLen, op := stack.Back(1), stack.Back(4); inLen.IsUint64() && op.LtUint64(9) {
+		if N, _, ok := vecOpOpcodeShape(inLen.Uint64()); ok {
+			g = VecopLookupGas(int(op.Uint64()), N)
+		}
+	}
+	if gas+g < gas {
+		return 0, ErrGasUintOverflow
+	}
+	return gas + g, nil
+}
 
-	inEnd := inOffset + inLen
-	outEnd := outOffset + outLen
-	if inEnd < inOffset || outEnd < outOffset {
-		return 0, true // overflow
+// memoryVecop: max(inOffset + inLen, outOffset + inLen/2); zero-length
+// ranges do not expand memory, offsets beyond 2^64 overflow.
+func memoryVecop(stack *Stack) (uint64, bool) {
+	inEnd, overflow := calcMemSize64(stack.Back(0), stack.Back(1))
+	if overflow {
+		return 0, true
 	}
-	end := inEnd
-	if outEnd > end {
-		end = outEnd
+	outEnd, overflow := calcMemSize64WithUint(stack.Back(2), stack.Back(1).Uint64()/2)
+	if overflow {
+		return 0, true
 	}
-	return end, false
+	return max(inEnd, outEnd), false
 }
 
 // opVecop is the EVM instruction handler for VECOP (0x4c).
-//
-// Pops 6, pushes 1 (0=ok, 1=error):
-//   inOffset, inLen, outOffset, inBit, op, mod
 func opVecop(pc *uint64, evm *EVM, scope *ScopeContext) ([]byte, error) {
 	inOffsetU := scope.Stack.pop()
 	inLenU := scope.Stack.pop()
 	outOffsetU := scope.Stack.pop()
 	inBitU := scope.Stack.pop()
 	opU := scope.Stack.pop()
-	modulusU := scope.Stack.pop()
+	modU := scope.Stack.pop()
 
-	inOffset := inOffsetU.Uint64()
-	inLen := inLenU.Uint64()
-	outOffset := outOffsetU.Uint64()
-	inBit := uint32(inBitU.Uint64())
-	opInt := opU.Uint64()
-
-	// Validate
-	if inLen == 0 || inLen%8 != 0 || bits.OnesCount64(inLen/8) != 1 {
+	fail := func() ([]byte, error) {
 		scope.Stack.push(uint256.NewInt(1))
 		return nil, nil
 	}
-	N := inLen / 8
-	outLen := inLen / 2 // N uint32 = 4*N bytes
 
-	// Read input from EVM memory (big-endian)
-	inData := scope.Memory.GetCopy(inOffset, inLen)
-	outData := make([]byte, outLen)
-
-	// ── Byte-swap: EVM big-endian → native little-endian (x86) ──
-	for i := uint64(0); i < inLen; i += 4 {
-		inData[i], inData[i+3] = inData[i+3], inData[i]
-		inData[i+1], inData[i+2] = inData[i+2], inData[i+1]
+	// memoryVecop bounded both ranges: inLen and, for a valid inLen, the
+	// offsets fit in uint64.
+	inLen := inLenU.Uint64()
+	N, logN, ok := vecOpOpcodeShape(inLen)
+	if !ok || !opU.LtUint64(9) || !inBitU.LtUint64(uint64(logN)+1) {
+		return fail()
 	}
-
-	// ── Dispatch to C kernel ──
-	modulus := uint32(modulusU.Uint64())
-	C.vecop_simple(
-		(*C.uint32_t)(unsafe.Pointer(&inData[0])),
-		(*C.uint32_t)(unsafe.Pointer(&outData[0])),
-		C.size_t(N),
-		C.uint32_t(inBit),
-		C.vecop_t(opInt),
-		C.uint32_t(modulus),
+	op := int(opU.Uint64())
+	inBit := uint32(inBitU.Uint64())
+	var (
+		mod  uint32
+		mask []byte
 	)
-
-	// ── Byte-swap: native little-endian → EVM big-endian ──
-	for i := uint64(0); i < outLen; i += 4 {
-		outData[i], outData[i+3] = outData[i+3], outData[i]
-		outData[i+1], outData[i+2] = outData[i+2], outData[i+1]
+	if op == vecOpWhere {
+		m := modU.Bytes32()
+		mask = m[:]
+	} else {
+		if !modU.LtUint64(1 << 32) {
+			return fail()
+		}
+		if mod = uint32(modU.Uint64()); op == vecOpPermute && mod != 0 {
+			return fail()
+		}
 	}
 
-	scope.Memory.Set(outOffset, outLen, outData)
+	inOffset, outOffset := inOffsetU.Uint64(), outOffsetU.Uint64()
+	outLen := inLen / 2
+	lanes := scope.Memory.GetPtr(inOffset, inLen)
+	if outOffset < inOffset+inLen && inOffset < outOffset+outLen {
+		tmp := make([]byte, outLen)
+		if vecOpExecBE(lanes, tmp, N, logN, inBit, op, mod, mask) != nil {
+			return fail()
+		}
+		scope.Memory.Set(outOffset, outLen, tmp)
+	} else if vecOpExecBE(lanes, scope.Memory.GetPtr(outOffset, outLen), N, logN, inBit, op, mod, mask) != nil {
+		return fail()
+	}
 	scope.Stack.push(uint256.NewInt(0))
 	return nil, nil
 }
-
-var _ = binary.LittleEndian

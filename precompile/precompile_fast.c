@@ -1,7 +1,8 @@
 /*
  * precompile_fast.c -- VECOP C/AVX2 kernel for the precompile at 0x20.
  *
- * Single entry point: vecop_simple (input 2N lanes, output N lanes).
+ * Entry points: vecop_run_be (big-endian byte buffers, used by Run and by
+ * the VECOP opcode) and vecop_simple (native uint32 lanes, kept for tests).
  * Bit-exact with the pure Go kernel vecOpKernelGo of contracts_vecop.go on
  * every input accepted by vecOpParseInput:
  *
@@ -270,6 +271,257 @@ static void kernel_stack(const uint32_t* A, uint32_t* out, size_t N, uint32_t pa
     size_t part = N / K;
     for (size_t j = 0; j < N; j++)
         out[j] = A[((j / block) % K) * part + (j / (K * block)) * block + (j % block)];
+}
+
+/* ---------------------------------------------------------------------
+ * Single pass on big-endian lanes (vecop_run_be)
+ * ------------------------------------------------------------------- */
+
+static inline __m256i bswap32x8(__m256i v)
+{
+    const __m256i s = _mm256_setr_epi8(3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12,
+                                       3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12);
+    return _mm256_shuffle_epi8(v, s);
+}
+
+static inline uint32_t ld_be(const uint8_t* p)
+{
+    uint32_t x;
+    memcpy(&x, p, 4);
+    return __builtin_bswap32(x);
+}
+
+static inline void st_be(uint8_t* p, uint32_t x)
+{
+    x = __builtin_bswap32(x);
+    memcpy(p, &x, 4);
+}
+
+/* raw 4-byte lane move (no byte swap) */
+static inline void mv_lane(uint8_t* out, size_t j, const uint8_t* L, size_t p)
+{
+    memcpy(out + 4 * j, L + 4 * p, 4);
+}
+
+static inline size_t pos_a(size_t j, uint32_t ib)
+{
+    return ((j >> ib) << (ib + 1)) | (j & (((size_t)1 << ib) - 1));
+}
+
+/* A[j..j+7], B[j..j+7] as native lanes, j multiple of 8, N >= 8 */
+static inline void load_ab8(const uint8_t* L, size_t j, uint32_t ib, __m256i* A, __m256i* B)
+{
+    if (ib >= 3) {                                   /* j..j+7 inside one block */
+        size_t blk = (size_t)1 << ib;
+        size_t p = pos_a(j, ib);
+        *A = bswap32x8(_mm256_loadu_si256((const __m256i*)(L + 4 * p)));
+        *B = bswap32x8(_mm256_loadu_si256((const __m256i*)(L + 4 * (p + blk))));
+        return;
+    }
+    __m256i v1 = bswap32x8(_mm256_loadu_si256((const __m256i*)(L + 8 * j)));
+    __m256i v2 = bswap32x8(_mm256_loadu_si256((const __m256i*)(L + 8 * j + 32)));
+    if (ib < 2) {                                    /* regroup to (A0..A3 | B0..B3) */
+        __m256i idx = (ib == 0) ? _mm256_setr_epi32(0, 2, 4, 6, 1, 3, 5, 7)
+                                : _mm256_setr_epi32(0, 1, 4, 5, 2, 3, 6, 7);
+        v1 = _mm256_permutevar8x32_epi32(v1, idx);
+        v2 = _mm256_permutevar8x32_epi32(v2, idx);
+    }
+    *A = _mm256_permute2x128_si256(v1, v2, 0x20);
+    *B = _mm256_permute2x128_si256(v1, v2, 0x31);
+}
+
+/*
+ * ADD/SUB/MUL on raw lanes with one reduce_exact per result (two for MUL),
+ * each argument below 2^32 * m:
+ *   ADD  a + b            <= 2^33 - 2
+ *   SUB  a + M - b,  M = m * ceil(2^32 / m) in [2^32, 2^32 + m), M = 0 mod m
+ *   MUL  red(a) * b       <  m * 2^32
+ */
+static uint64_t sub_bias(uint32_t m)
+{
+    uint64_t q = ((uint64_t)1 << 32) / m + (((uint64_t)1 << 32) % m != 0);
+    return q * m;
+}
+
+static void be_arith(const uint8_t* L, uint8_t* out, size_t N, uint32_t ib, vecop_t op, uint32_t m)
+{
+    if (m == 1) {
+        memset(out, 0, 4 * N);
+        return;
+    }
+    size_t j = 0;
+    if (N >= 8) {
+        const __m256i lo32 = _mm256_set1_epi64x(0xFFFFFFFF);
+        uint64_t mu = (m >= 2) ? barrett_mu(m) : 0;
+        __m256i mu_lo = _mm256_set1_epi64x((int64_t)(mu & 0xFFFFFFFFu));
+        __m256i mu_hi = _mm256_set1_epi64x((int64_t)(mu >> 32));
+        __m256i m64   = _mm256_set1_epi64x((int64_t)m);
+        __m256i bias  = _mm256_set1_epi64x((int64_t)((m >= 2) ? sub_bias(m) : 0));
+        for (; j < N; j += 8) {
+            __m256i A, B, C;
+            load_ab8(L, j, ib, &A, &B);
+            if (m == 0) {
+                C = (op == OP_ADD) ? _mm256_add_epi32(A, B)
+                  : (op == OP_SUB) ? _mm256_sub_epi32(A, B)
+                                   : _mm256_mullo_epi32(A, B);
+            } else {
+                __m256i ae = _mm256_and_si256(A, lo32), ao = _mm256_srli_epi64(A, 32);
+                __m256i be = _mm256_and_si256(B, lo32), bo = _mm256_srli_epi64(B, 32);
+                __m256i xe, xo;
+                if (op == OP_ADD) {
+                    xe = _mm256_add_epi64(ae, be);
+                    xo = _mm256_add_epi64(ao, bo);
+                } else if (op == OP_SUB) {
+                    xe = _mm256_sub_epi64(_mm256_add_epi64(ae, bias), be);
+                    xo = _mm256_sub_epi64(_mm256_add_epi64(ao, bias), bo);
+                } else {
+                    xe = _mm256_mul_epu32(reduce_exact(ae, mu_lo, mu_hi, m64), be);
+                    xo = _mm256_mul_epu32(reduce_exact(ao, mu_lo, mu_hi, m64), bo);
+                }
+                C = recombine_eo(reduce_exact(xe, mu_lo, mu_hi, m64), reduce_exact(xo, mu_lo, mu_hi, m64));
+            }
+            _mm256_storeu_si256((__m256i*)(out + 4 * j), bswap32x8(C));
+        }
+        return;
+    }
+    size_t blk = (size_t)1 << ib;
+    for (; j < N; j++) {                             /* N = 1, 2, 4 */
+        size_t p = pos_a(j, ib);
+        uint32_t a = ld_be(L + 4 * p), b = ld_be(L + 4 * (p + blk));
+        st_be(out + 4 * j, (op == OP_ADD) ? s_add(a, b, m) : (op == OP_SUB) ? s_sub(a, b, m) : s_mul(a, b, m));
+    }
+}
+
+static void be_dot(const uint8_t* L, uint8_t* out, size_t N, uint32_t ib, uint32_t m)
+{
+    uint32_t r = 0;
+    size_t j = 0;
+    if (m == 1) {
+        r = 0;
+    } else if (N >= 8) {
+        __m256i A, B;
+        if (m == 0) {
+            __m256i acc = _mm256_setzero_si256();
+            for (; j < N; j += 8) {
+                load_ab8(L, j, ib, &A, &B);
+                acc = _mm256_add_epi32(acc, _mm256_mullo_epi32(A, B));
+            }
+            uint32_t t[8];
+            _mm256_storeu_si256((__m256i*)t, acc);
+            for (int k = 0; k < 8; k++) r += t[k];
+        } else {
+            uint64_t mu = barrett_mu(m);
+            __m256i mu_lo = _mm256_set1_epi64x((int64_t)(mu & 0xFFFFFFFFu));
+            __m256i mu_hi = _mm256_set1_epi64x((int64_t)(mu >> 32));
+            __m256i m64   = _mm256_set1_epi64x((int64_t)m);
+            __m256i acc   = _mm256_setzero_si256();   /* < (N/8) * 2^33 <= 2^46 */
+            for (; j < N; j += 8) {
+                const __m256i lo32 = _mm256_set1_epi64x(0xFFFFFFFF);
+                load_ab8(L, j, ib, &A, &B);
+                __m256i ae = reduce_exact(_mm256_and_si256(A, lo32), mu_lo, mu_hi, m64);
+                __m256i ao = reduce_exact(_mm256_srli_epi64(A, 32), mu_lo, mu_hi, m64);
+                acc = _mm256_add_epi64(acc, reduce_exact(_mm256_mul_epu32(ae, _mm256_and_si256(B, lo32)), mu_lo, mu_hi, m64));
+                acc = _mm256_add_epi64(acc, reduce_exact(_mm256_mul_epu32(ao, _mm256_srli_epi64(B, 32)), mu_lo, mu_hi, m64));
+            }
+            uint64_t t[4];
+            _mm256_storeu_si256((__m256i*)t, acc);
+            r = (uint32_t)((t[0] % m + t[1] % m + t[2] % m + t[3] % m) % m);
+        }
+    } else {
+        size_t blk = (size_t)1 << ib;
+        uint64_t s = 0;
+        for (; j < N; j++) {
+            size_t p = pos_a(j, ib);
+            uint64_t prod = (uint64_t)ld_be(L + 4 * p) * ld_be(L + 4 * (p + blk));
+            s = m ? (s + prod % m) % m : (s + prod);
+        }
+        r = (uint32_t)s;
+    }
+    memset(out, 0, 4 * N);
+    st_be(out, r);
+}
+
+static void be_move(const uint8_t* L, uint8_t* out, size_t N, uint32_t logN, uint32_t ib,
+                    vecop_t op, uint32_t mod, const uint8_t* mask)
+{
+    size_t blk = (size_t)1 << ib;
+    switch (op) {
+    case OP_PERMUTE:
+        for (size_t j = 0; j < N; j++) {
+            uint32_t idx = ld_be(L + 4 * pos_a(j, ib));
+            if (idx < N) mv_lane(out, j, L, pos_a(idx, ib) + blk);
+            else         memset(out + 4 * j, 0, 4);
+        }
+        break;
+    case OP_WHERE:
+        for (size_t j = 0; j < N; j++) {
+            size_t p = pos_a(j, ib);
+            if ((mask[(j & 255) >> 3] >> (7 - (j & 7))) & 1) p += blk;
+            mv_lane(out, j, L, p);
+        }
+        break;
+    case OP_REPEAT: {
+        size_t K = mod;
+        if (K < 1 || K > N) K = N;
+        for (size_t j = 0; j < N; j++)
+            mv_lane(out, j, L, pos_a((j * K) >> logN, ib));
+        break;
+    }
+    case OP_RESHAPE: {
+        size_t K = mod;
+        if (K < 2 || K > N || N % K != 0) K = N;
+        uint32_t lk = (uint32_t)__builtin_ctzll((unsigned long long)K);
+        uint32_t lc = logN - lk;
+        for (size_t j = 0; j < N; j++)
+            mv_lane(out, j, L, pos_a(((j & (K - 1)) << lc) | (j >> lk), ib));
+        break;
+    }
+    case OP_STACK: {
+        size_t K = mod & 0xFFFF, block = mod >> 16;
+        if (K < 2 || block < 1 || N % (K * block) != 0) { K = 2; block = 1; }
+        if (N < K * block) {                         /* N = 1: C[0] = A[0] */
+            mv_lane(out, 0, L, pos_a(0, ib));
+            break;
+        }
+        uint32_t lb = (uint32_t)__builtin_ctzll((unsigned long long)block);
+        uint32_t lk = (uint32_t)__builtin_ctzll((unsigned long long)K);
+        uint32_t lp = logN - lk;
+        for (size_t j = 0; j < N; j++)
+            mv_lane(out, j, L, pos_a((((j >> lb) & (K - 1)) << lp) | ((j >> (lb + lk)) << lb) | (j & (block - 1)), ib));
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+/*
+ * vecop_run_be: lanes = 2N big-endian uint32 (8N bytes), out = 4N bytes, all
+ * written. mask = 32 bytes for WHERE (NULL otherwise). Same shape rules and
+ * results as vecop_simple / vecOpKernelGo. out must not overlap lanes.
+ */
+int vecop_run_be(const uint8_t* lanes, uint8_t* out, size_t N, uint32_t inIndexBit,
+                 vecop_t op, uint32_t modulus, const uint8_t* mask)
+{
+    if (N == 0 || N > VECOP_MAX_N || (N & (N - 1)) != 0)
+        return VECOP_ERR_SHAPE;
+    uint32_t logN = (uint32_t)__builtin_ctzll((unsigned long long)N);
+    if (inIndexBit > logN)
+        return VECOP_ERR_INBIT;
+    if ((int)op < OP_ADD || op > OP_STACK || (op == OP_WHERE && mask == NULL))
+        return VECOP_ERR_OP;
+    switch (op) {
+    case OP_ADD: case OP_SUB: case OP_MUL:
+        be_arith(lanes, out, N, inIndexBit, op, modulus);
+        break;
+    case OP_DOT:
+        be_dot(lanes, out, N, inIndexBit, modulus);
+        break;
+    default:
+        be_move(lanes, out, N, logN, inIndexBit, op, modulus, mask);
+        break;
+    }
+    return VECOP_OK;
 }
 
 /* ---------------------------------------------------------------------

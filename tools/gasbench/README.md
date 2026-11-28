@@ -43,12 +43,12 @@ cd tools/gasbench
 | `diff_kernels.py` | fuzz différentiel miroir Go contre noyau C/AVX2, rejets des formes invalides |
 | `gather_overflow.c` | contrôle ASan des formes qui débordaient avant la v0.2.0 |
 
-Résultats au 2026-11-27 (v0.2.0, table provisoire) :
+Résultats au 2026-11-28 (v0.3.0, table provisoire) :
 
 ```
-ZKNOX_falcon_NVMpy.verify       387 047  (87 appels VECOP, table 52 380)
-ZKNOX_falcon_NVMpy.verifyPacked 377 887
-ZKNOX_ethfalcon_NVMpy.verify    383 308  (moyenne 5 KAT)
-ZKNOX_dilithium_NVMpy           2 190 717 (378 appels VECOP, table 118 084)
-NTT directe isolée               39 823
+ZKNOX_falcon_NVMpy.verify       350 084  (87 appels VECOP, table 15 417)
+ZKNOX_falcon_NVMpy.verifyPacked 340 924
+ZKNOX_ethfalcon_NVMpy.verify    346 345  (moyenne 5 KAT)
+ZKNOX_dilithium_NVMpy           2 108 057 (378 appels VECOP, table 35 424)
+NTT directe isolée               21 573
 ```

@@ -50,7 +50,7 @@ bash "$SCRIPT_DIR/scripts/gen_default_gas.sh"
 for f in contracts_vecop.go contracts_vecop_run.go contracts_vecop_run_avx2.go vecop_gas_table.go; do
     cp "$SCRIPT_DIR/precompile/$f" "$VMDIR/"
 done
-for f in contracts_vecop_run_bench_test.go contracts_vecop_spec_test.go; do
+for f in contracts_vecop_run_bench_test.go contracts_vecop_spec_test.go contracts_vecop_exec_test.go; do
     cp "$SCRIPT_DIR/precompile/tests/$f" "$VMDIR/"
 done
 rm -f "$VMDIR/precompile_fast.c" "$VMDIR/precompile_fast.h"

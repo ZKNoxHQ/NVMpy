@@ -52,4 +52,18 @@ int vecop_simple(
     vecop_t         op,
     uint32_t        modulus);
 
+/*
+ * Single pass on big-endian buffers: lanes = 2N BE uint32 (8N bytes),
+ * out = 4N bytes, every byte written; mask = 32 bytes for WHERE, else NULL.
+ * Same validity rules and results as vecop_simple; out must not overlap lanes.
+ */
+int vecop_run_be(
+    const uint8_t*  lanes,
+    uint8_t*        out,
+    size_t          N,
+    uint32_t        inIndexBit,
+    vecop_t         op,
+    uint32_t        modulus,
+    const uint8_t*  mask);
+
 #endif

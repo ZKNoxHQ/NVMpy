@@ -20,8 +20,14 @@ import (
 //
 // Arithmetic is exact for every 32-bit lane, reduced or not: ADD, SUB, MUL
 // and DOT return the residue modulo m in [0, m), or wrap modulo 2^32 when
-// m = 0. The pure Go kernel below is the reference; the C/AVX2 kernel
-// (precompile_fast.c) is bit-exact with it on every valid input.
+// m = 0.
+//
+// Execution: Run validates the header (vecOpParseHeader) and calls
+// vecOpExecBE, a single pass on the big-endian lanes read in place, one
+// allocation (the output). vecOpExecBE is vecOpExecBEGo (end of this file)
+// on the pure Go build and vecop_run_be (precompile_fast.c) with
+// -tags vecop_avx2; the VECOP opcode calls the same function on EVM memory.
+// vecOpKernelGo is the plain reference both are tested against.
 
 type vecOpPrecompile struct{}
 
@@ -156,9 +162,8 @@ func vecOpEncodeBE(lanes []uint32) []byte {
 	return out
 }
 
-// vecOpParseInput validates and decodes the precompile input.
-func vecOpParseInput(input []byte) (op int, modulus, inBit uint32, in []uint32, N int, maskBytes []byte, err error) {
-	var logN uint32
+// vecOpParseHeader validates the precompile input without decoding the lanes.
+func vecOpParseHeader(input []byte) (op int, modulus, inBit uint32, N int, logN uint32, maskBytes []byte, err error) {
 	if N, logN, err = vecOpShape(input); err != nil {
 		return
 	}
@@ -171,19 +176,44 @@ func vecOpParseInput(input []byte) (op int, modulus, inBit uint32, in []uint32, 
 		return
 	}
 	inBit = ib
-
 	if op == vecOpWhere {
+		maskBytes = input[32:64]
+		return
+	}
+	if modulus, ok = vecOpWord32(input[32:64]); !ok {
+		err = errVecOpParam
+		return
+	}
+	if op == vecOpPermute && modulus != 0 {
+		err = errVecOpPermMod
+	}
+	return
+}
+
+// Run validates the input and executes it in a single pass on the
+// big-endian lanes (vecOpExecBE: pure Go, or C/AVX2 with -tags vecop_avx2).
+func (v *vecOpPrecompile) Run(input []byte) ([]byte, error) {
+	op, mod, inBit, N, logN, mask, err := vecOpParseHeader(input)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]byte, 4*N)
+	if err := vecOpExecBE(input[vecOpHeaderLen:], out, N, logN, inBit, op, mod, mask); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// vecOpParseInput validates and decodes the input into lanes for the
+// reference kernel (vecOpKernelGo); Run does not use it.
+func vecOpParseInput(input []byte) (op int, modulus, inBit uint32, in []uint32, N int, maskBytes []byte, err error) {
+	var mask []byte
+	if op, modulus, inBit, N, _, mask, err = vecOpParseHeader(input); err != nil {
+		return
+	}
+	if mask != nil {
 		maskBytes = make([]byte, 32)
-		copy(maskBytes, input[32:64])
-	} else {
-		if modulus, ok = vecOpWord32(input[32:64]); !ok {
-			err = errVecOpParam
-			return
-		}
-		if op == vecOpPermute && modulus != 0 {
-			err = errVecOpPermMod
-			return
-		}
+		copy(maskBytes, mask)
 	}
 	in = vecOpDecodeBE(input[vecOpHeaderLen:], 2*N)
 	return
@@ -213,7 +243,7 @@ func vecOpGather(in []uint32, N int, inBit uint32) (A, B []uint32) {
 	return A, B
 }
 
-// --- Pure Go kernel (reference) ---
+// --- Pure Go kernel (reference for the tests; Run uses vecOpExecBE) ---
 // Input: in[2N], output: C[N]. Requires a valid shape (see vecOpParseInput).
 
 func vecOpKernelGo(in []uint32, N int, inBit uint32, op int, mod uint32) []uint32 {
@@ -314,4 +344,218 @@ func vecOpKernelWhere(in []uint32, N int, inBit uint32, mask []byte) []uint32 {
 		}
 	}
 	return C
+}
+
+// =============================================================================
+// Single-pass VECOP execution on big-endian lanes (pure Go, both builds).
+//
+// lanes: the 2N input lanes (8N bytes), read in place; out: 4N bytes, every
+// byte written (out may be uninitialised EVM memory for the opcode). Shape
+// and parameters must have been validated (vecOpParseHeader or the opcode).
+//
+// A[j] is input lane posA(j) = (j >> inBit) << (inBit+1) | (j mod 2^inBit),
+// B[j] is lane posA(j) + 2^inBit. Results are bit-exact with vecOpKernelGo.
+
+// modCtx: Barrett reduction modulo m >= 2 with mu = floor(2^64 / m).
+// q = hi64(x * mu) is floor(x/m) or floor(x/m) - 1 for every x < 2^64.
+// bias = m * ceil(2^32 / m), a multiple of m >= 2^32, makes a + bias - b
+// non-negative for every pair of 32-bit lanes.
+type modCtx struct{ m, mu, bias uint64 }
+
+func newModCtx(mod uint32) modCtx {
+	if mod < 2 {
+		return modCtx{m: uint64(mod)}
+	}
+	m := uint64(mod)
+	mu, _ := bits.Div64(1, 0, m)
+	return modCtx{m, mu, ((1<<32 + m - 1) / m) * m}
+}
+
+func (c modCtx) red(x uint64) uint64 {
+	q, _ := bits.Mul64(x, c.mu)
+	r := x - q*c.m
+	if r >= c.m {
+		r -= c.m
+	}
+	return r
+}
+
+const vecOpLo32 = 0xFFFFFFFF
+
+func vecOpExecBEGo(lanes, out []byte, N int, logN, inBit uint32, op int, mod uint32, mask []byte) {
+	lanes = lanes[:8*N]
+	out = out[:4*N]
+	switch op {
+	case vecOpAdd, vecOpSub, vecOpMul:
+		vecOpArithBE(lanes, out, N, inBit, op, mod)
+	case vecOpDot:
+		vecOpDotBE(lanes, out, N, inBit, mod)
+	default:
+		vecOpMoveBE(lanes, out, N, logN, inBit, op, mod, mask)
+	}
+}
+
+// ---- ADD / SUB / MUL: one reduction per lane, no data-dependent branch ------
+// ADD red(a + b), SUB red(a + bias - b), MUL red(a * b); one loop per op so
+// that modCtx.red is inlined.
+
+func vecOpArith0(op int, a, b uint64) uint64 { // modulo 2^32 (truncated by the caller)
+	switch op {
+	case vecOpAdd:
+		return a + b
+	case vecOpSub:
+		return a - b
+	}
+	return a * b
+}
+
+func vecOpArithBE(L, out []byte, N int, ib uint32, op int, mod uint32) {
+	if mod == 1 {
+		clear(out)
+		return
+	}
+	c := newModCtx(mod)
+	if ib == 0 { // A[j], B[j] adjacent: one 64-bit load per output lane
+		switch {
+		case mod == 0:
+			for j := 0; j < N; j++ {
+				w := binary.BigEndian.Uint64(L[8*j:])
+				binary.BigEndian.PutUint32(out[4*j:], uint32(vecOpArith0(op, w>>32, w&vecOpLo32)))
+			}
+		case op == vecOpAdd:
+			for j := 0; j < N; j++ {
+				w := binary.BigEndian.Uint64(L[8*j:])
+				binary.BigEndian.PutUint32(out[4*j:], uint32(c.red(w>>32+w&vecOpLo32)))
+			}
+		case op == vecOpSub:
+			for j := 0; j < N; j++ {
+				w := binary.BigEndian.Uint64(L[8*j:])
+				binary.BigEndian.PutUint32(out[4*j:], uint32(c.red(w>>32+c.bias-w&vecOpLo32)))
+			}
+		default:
+			for j := 0; j < N; j++ {
+				w := binary.BigEndian.Uint64(L[8*j:])
+				binary.BigEndian.PutUint32(out[4*j:], uint32(c.red((w>>32)*(w&vecOpLo32))))
+			}
+		}
+		return
+	}
+	// inBit >= 1: blocks of blk >= 2 contiguous lanes, two lanes per 64-bit load
+	blk := 1 << ib
+	for base, j := 0, 0; j < N; base, j = base+2*blk, j+blk {
+		a := L[4*base : 4*(base+blk)]
+		b := L[4*(base+blk) : 4*(base+2*blk)]
+		o := out[4*j : 4*(j+blk)]
+		switch {
+		case mod == 0:
+			for k := 0; k < len(a); k += 8 {
+				wa, wb := binary.BigEndian.Uint64(a[k:]), binary.BigEndian.Uint64(b[k:])
+				binary.BigEndian.PutUint64(o[k:], vecOpArith0(op, wa>>32, wb>>32)<<32|vecOpArith0(op, wa&vecOpLo32, wb&vecOpLo32)&vecOpLo32)
+			}
+		case op == vecOpAdd:
+			for k := 0; k < len(a); k += 8 {
+				wa, wb := binary.BigEndian.Uint64(a[k:]), binary.BigEndian.Uint64(b[k:])
+				binary.BigEndian.PutUint64(o[k:], c.red(wa>>32+wb>>32)<<32|c.red(wa&vecOpLo32+wb&vecOpLo32))
+			}
+		case op == vecOpSub:
+			for k := 0; k < len(a); k += 8 {
+				wa, wb := binary.BigEndian.Uint64(a[k:]), binary.BigEndian.Uint64(b[k:])
+				binary.BigEndian.PutUint64(o[k:], c.red(wa>>32+c.bias-wb>>32)<<32|c.red(wa&vecOpLo32+c.bias-wb&vecOpLo32))
+			}
+		default:
+			for k := 0; k < len(a); k += 8 {
+				wa, wb := binary.BigEndian.Uint64(a[k:]), binary.BigEndian.Uint64(b[k:])
+				binary.BigEndian.PutUint64(o[k:], c.red((wa>>32)*(wb>>32))<<32|c.red((wa&vecOpLo32)*(wb&vecOpLo32)))
+			}
+		}
+	}
+}
+
+// ---- DOT: exact 128-bit sum, one reduction ----------------------------------
+
+func vecOpDotBE(L, out []byte, N int, ib uint32, mod uint32) {
+	blk := 1 << ib
+	low := blk - 1
+	var hi, lo uint64
+	for j := 0; j < N; j++ {
+		p := (j>>ib)<<(ib+1) | (j & low)
+		ph, pl := bits.Mul64(uint64(binary.BigEndian.Uint32(L[4*p:])), uint64(binary.BigEndian.Uint32(L[4*(p+blk):])))
+		var cy uint64
+		lo, cy = bits.Add64(lo, pl, 0)
+		hi += ph + cy // hi < N <= 2^16
+	}
+	var r uint64
+	switch mod {
+	case 0:
+		r = lo & vecOpLo32
+	default:
+		_, r = bits.Div64(hi%uint64(mod), lo, uint64(mod))
+	}
+	clear(out)
+	binary.BigEndian.PutUint32(out, uint32(r))
+}
+
+// ---- PERMUTE / WHERE / REPEAT / RESHAPE / STACK: lane moves ----------------
+// Lanes are copied as raw 4-byte words (no byte swap needed).
+
+func vecOpPosA(i int, ib uint32) int { return (i>>ib)<<(ib+1) | (i & (1<<ib - 1)) }
+
+func vecOpMove(out, L []byte, j, p int) {
+	binary.LittleEndian.PutUint32(out[4*j:], binary.LittleEndian.Uint32(L[4*p:]))
+}
+
+func vecOpMoveBE(L, out []byte, N int, logN, ib uint32, op int, mod uint32, mask []byte) {
+	blk := 1 << ib
+	switch op {
+	case vecOpPermute:
+		for j := 0; j < N; j++ {
+			if idx := binary.BigEndian.Uint32(L[4*vecOpPosA(j, ib):]); idx < uint32(N) {
+				vecOpMove(out, L, j, vecOpPosA(int(idx), ib)+blk)
+			} else {
+				binary.LittleEndian.PutUint32(out[4*j:], 0)
+			}
+		}
+	case vecOpWhere:
+		for j := 0; j < N; j++ {
+			p := vecOpPosA(j, ib)
+			if (mask[(j&255)>>3]>>(7-uint(j&7)))&1 == 1 {
+				p += blk
+			}
+			vecOpMove(out, L, j, p)
+		}
+	case vecOpRepeat:
+		K := int(mod)
+		if K < 1 || K > N {
+			K = N
+		}
+		for j := 0; j < N; j++ {
+			vecOpMove(out, L, j, vecOpPosA((j*K)>>logN, ib))
+		}
+	case vecOpReshape:
+		K := int(mod)
+		if K < 2 || K > N || N%K != 0 {
+			K = N
+		}
+		lk := uint(bits.TrailingZeros(uint(K))) // K | N = 2^logN, so K = 2^lk
+		lc := uint(logN) - lk
+		for j := 0; j < N; j++ {
+			vecOpMove(out, L, j, vecOpPosA((j&(K-1))<<lc|j>>lk, ib))
+		}
+	case vecOpStack:
+		K := int(mod & 0xFFFF)
+		block := int(mod >> 16)
+		if K < 2 || block < 1 || N%(K*block) != 0 {
+			K, block = 2, 1
+		}
+		if N < K*block { // N = 1: C[0] = A[0]
+			vecOpMove(out, L, 0, vecOpPosA(0, ib))
+			return
+		}
+		lb := uint(bits.TrailingZeros(uint(block)))
+		lk := uint(bits.TrailingZeros(uint(K)))
+		lp := uint(logN) - lk // N/K = 2^lp
+		for j := 0; j < N; j++ {
+			vecOpMove(out, L, j, vecOpPosA(((j>>lb)&(K-1))<<lp|(j>>(lb+lk))<<lb|(j&(block-1)), ib))
+		}
+	}
 }

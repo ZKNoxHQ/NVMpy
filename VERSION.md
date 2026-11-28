@@ -1,5 +1,78 @@
 # VERSION.md — changelog
 
+## [0.3.0] — 2026-11-28 — exécution en une passe (precompile et opcode), opcode en place
+
+Spécification inchangée (format d'entrée, règles de validité, sémantique,
+structure de la table de gas). Seules les valeurs de la table bougent.
+
+### Optimisé
+- `Run` ne décode plus les lanes : `vecOpParseHeader` valide l'en-tête, puis
+  `vecOpExecBE` fait une seule passe sur les lanes big-endian lues en place.
+  Une allocation par appel (la sortie) au lieu de 5.
+- Go (`vecOpExecBEGo`, dans `contracts_vecop.go`) : Barrett sur 64 bits
+  (`bits.Mul64`), une réduction par lane sans branche dépendante des données
+  (ADD `red(a+b)`, SUB `red(a + bias − b)` avec bias = m·⌈2^32/m⌉, MUL
+  `red(a·b)`), lecture de deux lanes par mot de 64 bits, boucles par
+  inBit, index de REPEAT/RESHAPE/STACK par décalages (N, K et block sont des
+  puissances de deux), DOT sur une somme exacte de 128 bits réduite une fois.
+- C (`vecop_run_be`) : lecture big-endian par `vpshufb`, gather par chargements
+  vectoriels et permutations, une réduction par résultat pour ADD et SUB, deux
+  pour MUL et DOT (trois et trois avant), les 9 opérations en C, WHERE compris.
+- Opcode : plus de cgo dans `instructions_vecop.go`. Les lanes sont lues dans
+  la mémoire EVM sans copie (`GetPtr`) et le résultat écrit directement dans
+  la mémoire, par un tampon seulement si la sortie recouvre l'entrée. Même
+  `vecOpExecBE` que le precompile.
+
+### Corrigé (opcode)
+- L'expansion mémoire n'était pas facturée : `gasVecop` ignorait la taille
+  demandée. Gas = expansion mémoire + `VecopLookupGas`.
+- Code d'erreur du noyau ignoré : sortie à zéro et 0 empilé.
+- op, inBit et mod tronqués (op = 2^64 + 2 exécutait MUL) : mêmes règles de
+  validité que le precompile, 1 empilé et mémoire intacte sinon.
+- WHERE : le masque est le mot `mod` de 32 octets (il partait tronqué à 32 bits
+  vers un noyau sans WHERE).
+- `memoryVecop` tronquait les offsets ≥ 2^64 et dilatait la mémoire pour une
+  longueur nulle ; il suit maintenant `calcMemSize64`.
+- `-march=native` supprimé (plus de cgo dans l'opcode).
+- STACK à N = 1 : décalage indéfini en C évité (C[0] = A[0]).
+
+### Intégration
+- `opcode/precompile_fast.{c,h}` supprimés : l'opcode utilise le noyau du
+  precompile. `integrate_vecop.sh` installe le cœur VECOP partagé
+  (`contracts_vecop.go`, run, table, et le noyau C si AVX2) ; `test_opcode.sh`
+  compile geth avec `-tags $VECOP_GO_TAGS` et lance les tests de l'opcode.
+- `contracts_vecop_ckernel.go` redevient sans tag de build : un `make geth`
+  sans tag compile encore le fichier C installé (le noyau Go est alors utilisé).
+
+### Mesuré (sandbox, même conversion que la table provisoire v0.2.0)
+
+| N = 512, pire cas | Run Go v0.2 | Run Go v0.3 | Run AVX2 v0.2 | Run AVX2 v0.3 | gas v0.2 | gas v0.3 |
+|---|---:|---:|---:|---:|---:|---:|
+| ADD | 6 718 ns | 1 780 ns | 3 966 ns | 1 290 ns | 679 | 180 |
+| SUB | 9 895 | 1 994 | 3 994 | 1 010 | 1 000 | 202 |
+| MUL | 6 430 | 1 847 | 4 256 | 1 610 | 650 | 187 |
+| DOT | 8 025 | 2 343 | 3 712 | 1 619 | 811 | 237 |
+| PERMUTE | 5 401 | 2 788 | 3 303 | 1 452 | 546 | 282 |
+| WHERE | 6 040 | 2 271 | 6 167 | 1 425 | 624 | 230 |
+| REPEAT | 5 929 | 1 913 | 4 731 | 1 032 | 600 | 194 |
+| RESHAPE | 6 654 | 2 383 | 4 185 | 1 408 | 673 | 241 |
+| STACK | 9 744 | 3 057 | 5 806 | 1 974 | 985 | 309 |
+
+Opcode, N = 512, build AVX2 : MUL 3 989 → 1 074 ns, SUB 3 977 → 663, ADD
+4 237 → 590, STACK 2 776 → 1 745.
+
+Vérifieurs (py-evm, table provisoire v0.3) : `ZKNOX_falcon_NVMpy.verify`
+387 047 → **350 084** (table VECOP 52 380 → 15 417), `verifyPacked` 377 887 →
+340 924, NTT directe (`gasNttFwdPacked`) 39 823 → **21 573**,
+`ZKNOX_ethfalcon_NVMpy` 383 308 → 346 345, Dilithium 2 190 717 → 2 108 057.
+
+Tests : `go test` vert sur les trois builds (pur Go, AVX2, sans tag avec le
+fichier C présent), dont 30 000 cas `vecOpExecBE` / `vecOpExecBEGo` contre la
+référence, N jusqu'à 2^16, et 8 000 cas d'opcode (en place, sorties qui
+recouvrent l'entrée, opérandes invalides, gas mémoire) sur `memory.go` et
+`stack.go` de geth v1.16.7 ; fuzz ASan/UBSan de `vecop_run_be` contre
+`vecop_simple` (6 000 formes) propre ; `check_fixes.py` vert.
+
 ## [0.2.1] — 2026-11-28 — `make calibrate` avec l'opcode VECOP installé
 
 ### Corrigé

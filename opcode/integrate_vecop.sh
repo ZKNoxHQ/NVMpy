@@ -6,9 +6,10 @@
 #   ./integrate_vecop.sh [GETH_DIR]
 #
 # GETH_DIR defaults to ~/go-ethereum.
-# precompile_fast.c and precompile_fast.h must be next to this script.
+# The VECOP core (contracts_vecop.go, run files, gas table, C kernel) is taken
+# from ../precompile; the opcode has no C file of its own.
 #
-# Gas model: 8 + N  (N = number of uint32 element pairs)
+# Gas model: memory expansion + VecopLookupGas(op, N) (precompile table)
 # Stack ABI (top -> bottom, 6 pops, 1 push):
 #   inOffset | inLen | outOffset | inBit | op | mod
 # =============================================================================
@@ -24,9 +25,9 @@ if [ ! -f "$GETH_DIR/core/vm/opcodes.go" ]; then
     echo "Usage: $0 [GETH_DIR]"
     exit 1
 fi
-for f in precompile_fast.c precompile_fast.h; do
-    if [ ! -f "$SCRIPT_DIR/$f" ]; then
-        echo "Missing $f next to the script"
+for f in precompile/precompile_fast.c precompile/contracts_vecop.go opcode/instructions_vecop.go; do
+    if [ ! -f "$SCRIPT_DIR/../$f" ]; then
+        echo "Missing $f"
         exit 1
     fi
 done
@@ -37,7 +38,7 @@ VECOP_GAS_PER_ELEM=1
 
 echo "Geth directory : $GETH_DIR"
 echo "VECOP opcode   : $OPCODE_HEX"
-echo "Gas model      : $VECOP_GAS_BASE + N"
+echo "Gas model      : memory expansion + VecopLookupGas(op, N)"
 
 
 # ── Step 0 : Clean any previous (broken) VECOP integration ───────────────────
@@ -87,7 +88,7 @@ if len(clean) != len(lines):
     changed.append(f'  protocol_params.go removed {len(lines)-len(clean)} Vecop line(s)')
 
 # ── core/vm generated files ───────────────────────────────────────────────────
-for fname in ('instructions_vecop.go', 'vecop_avx2.c', 'vecop_avx2.h'):
+for fname in ('instructions_vecop.go', 'instructions_vecop_test.go', 'vecop_avx2.c', 'vecop_avx2.h'):
     p = os.path.join(geth, 'core/vm', fname)
     if os.path.exists(p):
         os.remove(p)
@@ -101,13 +102,30 @@ else:
     print("   Nothing to clean -- fresh tree")
 PYEOF
 
-# ── Step 1 : Copy C kernel ────────────────────────────────────────────────────
+# ── Step 1 : Shared VECOP core (same files as the precompile) ─────────────────
+# The opcode calls vecOpExecBE and VecopLookupGas from contracts_vecop.go:
+# pure Go, or C/AVX2 (vecop_avx2.c) when built with -tags vecop_avx2.
 echo ""
-echo "-- Step 1 : Copy AVX2 kernel --"
-cp "$SCRIPT_DIR/precompile_fast.c" "$GETH_DIR/core/vm/vecop_avx2.c"
-cp "$SCRIPT_DIR/precompile_fast.h" "$GETH_DIR/core/vm/vecop_avx2.h"
-echo "   core/vm/vecop_avx2.c  OK"
-echo "   core/vm/vecop_avx2.h  OK"
+echo "-- Step 1 : Shared VECOP core --"
+PARENT_DIR="$(dirname "$SCRIPT_DIR")"
+source "$PARENT_DIR/nvmpy_env.sh"
+VMDIR="$GETH_DIR/core/vm"
+for f in contracts_vecop.go contracts_vecop_run.go contracts_vecop_run_avx2.go vecop_gas_table.go; do
+    cp "$PARENT_DIR/precompile/$f" "$VMDIR/"
+done
+for f in contracts_vecop_spec_test.go contracts_vecop_exec_test.go; do
+    cp "$PARENT_DIR/precompile/tests/$f" "$VMDIR/"
+done
+rm -f "$VMDIR/precompile_fast.c" "$VMDIR/precompile_fast.h"
+if echo "$VECOP_GO_TAGS" | grep -q vecop_avx2; then
+    cp "$PARENT_DIR/precompile/precompile_fast.c" "$VMDIR/vecop_avx2.c"
+    cp "$PARENT_DIR/precompile/precompile_fast.h" "$VMDIR/vecop_avx2.h"
+    cp "$PARENT_DIR/precompile/contracts_vecop_ckernel.go" "$VMDIR/"
+    echo "   core/vm: VECOP core + C/AVX2 kernel (build with -tags $VECOP_GO_TAGS)"
+else
+    rm -f "$VMDIR/vecop_avx2.c" "$VMDIR/vecop_avx2.h" "$VMDIR/contracts_vecop_ckernel.go"
+    echo "   core/vm: VECOP core, pure Go"
+fi
 
 # ── Step 2 : Add opcode constant ──────────────────────────────────────────────
 echo ""
@@ -198,12 +216,9 @@ PYEOF
 echo ""
 echo "-- Step 4 : Copy core/vm/instructions_vecop.go --"
 
-PARENT_DIR="$(dirname "$SCRIPT_DIR")"
 if [ -f "$PARENT_DIR/opcode/instructions_vecop.go" ]; then
-    cp "$PARENT_DIR/opcode/instructions_vecop.go" "$GETH_DIR/core/vm/"
-    # Fix include path if needed
-    sed -i 's/precompile_fast.h/vecop_avx2.h/' "$GETH_DIR/core/vm/instructions_vecop.go"
-    echo "   core/vm/instructions_vecop.go  OK"
+    cp "$PARENT_DIR/opcode/instructions_vecop.go" "$PARENT_DIR/opcode/instructions_vecop_test.go" "$GETH_DIR/core/vm/"
+    echo "   core/vm/instructions_vecop.go (+ _test)  OK"
 else
     echo "   ERROR: opcode/instructions_vecop.go not found"
     exit 1
@@ -320,4 +335,4 @@ echo "   params/protocol_params.go          (gas constants)"
 echo ""
 echo " Build:  CGO_ENABLED=1 go build ./cmd/geth"
 echo " Stack:  inOffset | inLen | outOffset | inBit | op | mod"
-echo " Gas:    $VECOP_GAS_BASE + N  (N = inLen / 8)"
+echo " Gas:    memory expansion + VecopLookupGas(op, N)  (N = inLen / 8)"

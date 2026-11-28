@@ -2,19 +2,8 @@
 
 package vm
 
-// Run executes the VECOP precompile using the pure-Go kernel.
-func (v *vecOpPrecompile) Run(input []byte) ([]byte, error) {
-	op, mod, inBit, in, N, maskBytes, err := vecOpParseInput(input)
-	if err != nil {
-		return nil, err
-	}
-
-	var C []uint32
-	if op == vecOpWhere {
-		C = vecOpKernelWhere(in, N, inBit, maskBytes)
-	} else {
-		C = vecOpKernelGo(in, N, inBit, op, mod)
-	}
-
-	return vecOpEncodeBE(C), nil
+// vecOpExecBE: pure Go build, single pass on the big-endian lanes.
+func vecOpExecBE(lanes, out []byte, N int, logN, inBit uint32, op int, mod uint32, mask []byte) error {
+	vecOpExecBEGo(lanes, out, N, logN, inBit, op, mod, mask)
+	return nil
 }

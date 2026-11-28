@@ -44,16 +44,15 @@ bash "$SCRIPT_DIR/scripts/gen_default_gas.sh"
 (cd "$GETH_DIR" && git checkout core/vm/gas_table.go 2>/dev/null) || true
 cp "$SCRIPT_DIR/opcode/instructions_vecop.go" "$VMDIR/"
 cp "$SCRIPT_DIR/precompile/vecop_gas_table.go"           "$VMDIR/"
-# Ensure single C kernel (no duplicates)
-rm -f "$VMDIR/precompile_fast.c" "$VMDIR/precompile_fast.h"
-[ -f "$VMDIR/vecop_avx2.c" ] || cp "$SCRIPT_DIR/opcode/precompile_fast.c" "$VMDIR/vecop_avx2.c"
-[ -f "$VMDIR/vecop_avx2.h" ] || cp "$SCRIPT_DIR/opcode/precompile_fast.h" "$VMDIR/vecop_avx2.h"
-ok "Opcode integrated"
+cp "$SCRIPT_DIR/opcode/instructions_vecop_test.go"       "$VMDIR/"
+ok "Opcode integrated (VECOP core installed by integrate_vecop.sh)"
+source "$SCRIPT_DIR/nvmpy_env.sh"
+(cd "$GETH_DIR" && CGO_ENABLED=1 go test -count=1 -tags "$VECOP_GO_TAGS" -run 'TestOpVecop|TestVecOpExec' ./core/vm/ | tail -1)
 
 # ── Build geth ───────────────────────────────────────────────────
 echo ""
 echo -e "${B}── Step 2 : Build geth (CGO_ENABLED=1) ──${N}"
-cd "$GETH_DIR" && CGO_ENABLED=1 make geth 2>&1 | tail -3
+cd "$GETH_DIR" && CGO_ENABLED=1 go build -tags "$VECOP_GO_TAGS" -o build/bin/geth ./cmd/geth 2>&1 | tail -3
 GETH_BIN="$GETH_DIR/build/bin/geth"
 [ -x "$GETH_BIN" ] || die "geth not built"
 ok "geth built"

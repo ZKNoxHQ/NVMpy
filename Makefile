@@ -230,7 +230,7 @@ clean:
 		rm -f $(GETH_DIR)/core/vm/contracts_vecop_bench_test.go; \
 		rm -f $(GETH_DIR)/core/vm/contracts_vecop_cbench_test.go; \
 		rm -f $(GETH_DIR)/core/vm/contracts_vecop_ckernel.go; \
-		rm -f $(GETH_DIR)/core/vm/contracts_vecop_spec_test.go $(GETH_DIR)/core/vm/contracts_vecop_diff_test.go $(GETH_DIR)/core/vm/contracts_vecop_run_bench_test.go; \
+		rm -f $(GETH_DIR)/core/vm/contracts_vecop_spec_test.go $(GETH_DIR)/core/vm/contracts_vecop_diff_test.go $(GETH_DIR)/core/vm/contracts_vecop_run_bench_test.go $(GETH_DIR)/core/vm/contracts_vecop_exec_test.go $(GETH_DIR)/core/vm/instructions_vecop_test.go; \
 		rm -f $(GETH_DIR)/core/vm/contracts_vecop_run_avx2.go; \
 		rm -f $(GETH_DIR)/core/vm/contracts_vecop_cgo.go; \
 		rm -f $(GETH_DIR)/core/vm/contracts_vecop_ntt_test.go; \

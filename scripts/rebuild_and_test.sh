@@ -83,7 +83,7 @@ else
 fi
 
 # Integrate opcode if available
-if [ -f "$OPCODE_DIR/integrate_vecop.sh" ] && [ -f "$OPCODE_DIR/precompile_fast.c" ]; then
+if [ -f "$OPCODE_DIR/integrate_vecop.sh" ] && [ -f "$OPCODE_DIR/instructions_vecop.go" ]; then
     bash "$OPCODE_DIR/integrate_vecop.sh" "$GETH_DIR"
     info "Opcode 0x4c integrated"
 fi
@@ -99,6 +99,7 @@ echo -e "${BOLD}── Step 2 : Go unit tests ──${NC}"
 if [ -f "$SCRIPT_DIR/precompile/tests/contracts_vecop_test.go" ]; then
     cp "$SCRIPT_DIR/precompile/tests/contracts_vecop_test.go" "$VMDIR/"
     cp "$SCRIPT_DIR/precompile/tests/contracts_vecop_spec_test.go" "$VMDIR/"
+    cp "$SCRIPT_DIR/precompile/tests/contracts_vecop_exec_test.go" "$VMDIR/"
     cd "$GETH_DIR"
     go test -tags "$VECOP_GO_TAGS" -run TestVecOp -count=1 ./core/vm/ 2>&1 | tail -5
     ok "Go tests passed"
