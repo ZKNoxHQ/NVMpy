@@ -148,3 +148,82 @@ comme le mot de 32 octets de l'entrée du precompile. Gas = expansion mémoire
 L'opcode suit sa propre convention d'erreur (0/1 empilé) avec les règles du
 precompile. À noter pour un rebase sur geth ≥ v1.17 : les fonctions de gas y
 renvoient `GasCosts`.
+
+## ADR-008 — Vérifieurs complets : overlay sur les dépôts amont à des commits épinglés
+
+**Statut** : accepté (v0.4.0)
+
+**Contexte**
+L'impact de VECOP se mesure sur une vérification entière, pas sur une NTT
+isolée : SHAKE, décodages et contrôles pèsent plus que la NTT une fois celle-ci
+accélérée. Les vérifieurs de référence sont ceux d'ETHFALCON et d'ETHDILITHIUM,
+qui évoluent ; recopier leurs sources dans NVMpy figerait une version sans le
+dire.
+
+**Décision**
+`pqverifiers/` ne contient que l'overlay NVMpy (sources `src/nvmpy/`, tests,
+profil foundry), les générateurs et le harnais. `setup.sh` clone ETHFALCON
+189c486 (exp/falcon1024) et ETHDILITHIUM d46aa70 (mldsa87), copie l'overlay et
+construit. Les variantes NVMpy remplacent uniquement la chaîne NTT (Falcon :
+s1 = INTT(NTT(s2) ∘ h) ; ML-DSA : core2) et gardent l'API, les formats de clé et
+de signature et tout le reste du code amont. Correction en forge avec
+`VecopMock` ; gas sur le harnais py-evm, qui lit la table du dépôt.
+
+**Conséquences**
+Les chiffres suivent la table (`make calibrate`) sans retouche. Un
+changement amont demande de déplacer le commit épinglé et de relancer
+`gen/regen.sh` et `run.sh`. Les vérifieurs NVMpy ne sont mesurés qu'en
+precompile : en Solidity, `verbatim` n'existe pas, la variante opcode est
+estimée par le coût d'appel mesuré (116 gas par appel).
+
+## ADR-009 — SHAKE reste sur le helper EVM
+
+**Statut** : accepté (v0.4.0)
+
+**Contexte**
+Une fois la NTT passée sur VECOP, Keccak-f[1600] représente 55 à 72 % du gas
+des vérifieurs. VECOP n'a pas d'opération bit à bit ; la seule écriture de
+Keccak-f est bitslicée (un bit par lane, XOR = ADD, AND = MUL modulo 2^32).
+
+**Décision**
+SHAKE reste sur le helper Keccak-f amont. La permutation bitslicée est gardée
+comme mesure (`gen/gen_keccak_vecop.py`, `bench/bench_keccak.py`), pas
+utilisée par les vérifieurs.
+
+**Conséquences**
+Mesuré : 240 301 gas par permutation en precompile, 212 437 en opcode, contre
+44 007 pour le helper. Borne basse par tour, table seule : un PERMUTE, un MUL
+et deux ADD sur 2048 lanes, 3 454 gas, soit 82 896 par permutation (1,9 fois le
+helper). Accélérer SHAKE demanderait une opération ou un precompile hors de la
+spécification actuelle de VECOP.
+
+## ADR-010 — UseHint et w1Encode de ML-DSA sur VECOP
+
+**Statut** : accepté (v0.4.1) ; amende l'ADR-008 : pour ML-DSA, la variante
+NVMpy remplace aussi UseHint et l'encodage de w1.
+
+**Contexte**
+Une fois la NTT sur VECOP, core2 de ML-DSA-44 restait à 157 999 gas, dont
+45 765 (sans indice) pour `useHintPacked` amont, en SWAR, plus la conversion des
+lanes VECOP vers son format packé. UseHint demande une division par γ2 et des
+comparaisons ; VECOP n'a ni l'une ni les autres.
+
+**Décision**
+u = ⌈r/γ2⌉ = 2·a1 + [r0 > 0] se calcule exactement : SUB modulo γ2 donne
+(−r) mod γ2, ADD donne s = γ2·u. Avec γ2 ≡ c (mod M), l'ADD modulo M de s et de
+K = 2f + h donne l'indice c·u + 2f + h (h : indice FIPS 204, posé par un WHERE
+par polynôme sur le masque, bits inversés en EVM pour l'ordre de WHERE ; f :
+position du coefficient dans son groupe). Un PERMUTE dans une table donne la
+valeur de w1 déjà placée à ses bits, des ADD à inBit 0 somment les groupes.
+ML-DSA-44 : c = 10, M = 1013, table de 888 lanes, groupes de 4 coefficients
+(3 octets, compactés en EVM). ML-DSA-65/87 : c = 16, M = 1259, table de 528
+lanes, groupes de 8 coefficients (4 octets, sortie directe). Spécification de
+VECOP inchangée.
+
+**Conséquences**
+core2 ML-DSA-44 : 157 999 → 102 930. Vérification : −53 297 (44), −47 799 (65),
+−67 751 (87) ; 6 à 7 appels VECOP de plus. Code : 22 980 octets pour la
+variante 44 (1 596 sous EIP-170), 20 933 (65), 20 627 (87). c et M dépendent de
+γ2 : un autre jeu de paramètres demande une nouvelle recherche
+(`gen/vusehint.py` vérifie la condition). SHAKE représente maintenant 59 à 72 %
+du gas des vérifieurs NVMpy.

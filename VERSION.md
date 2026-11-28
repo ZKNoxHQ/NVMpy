@@ -1,5 +1,97 @@
 # VERSION.md — changelog
 
+## [0.4.1] — 2026-11-28 — ML-DSA : UseHint et w1Encode sur VECOP
+
+Aucun changement du code Go ni de la spécification. Contient aussi les fichiers
+des zips 0.4.0 et 0.3.4.
+
+### Modifié
+- `pqverifiers` ML-DSA (ADR-010) : UseHint et w1Encode passent sur VECOP dans
+  `dilithiumCore2Vecop{,65,87}` (SUB modulo γ2, ADD, WHERE par polynôme pour
+  les indices, ADD modulo M, PERMUTE dans une table, sommes de groupes) ;
+  `useHintPacked` amont et la conversion vers le format packé ne sont plus
+  appelés ; la table PERMUTE de cette conversion sort de `_VD_TABLES`.
+
+### Ajouté
+- `gen/vusehint.py` : modèle sur le miroir VECOP, tables, vérification contre
+  FIPS 204 (UseHint, w1Encode, cas limites autour des multiples de γ2).
+- `test/nvmpy_core2.t.sol` (overlay ETHDILITHIUM) : w1 identique à
+  `dilithiumCore2Calldata*` sur z et c de KAT avec des masques d'indices
+  quelconques (fuzz).
+
+### Mesuré (harnais py-evm, table provisoire v0.3.0, KAT NIST 0)
+
+| Schéma | Amont | NVMpy 0.4.0 | NVMpy 0.4.1 | Écart vs amont |
+|---|---:|---:|---:|---:|
+| ML-DSA-44 | 997 652 | 625 951 | 572 654 | −42,6 % |
+| ML-DSA-65 | 1 208 141 | 676 628 | 628 829 | −48,0 % |
+| ML-DSA-87 | 1 652 850 | 838 341 | 770 590 | −53,4 % |
+
+100 KAT NIST par niveau, ACVP 65 et 87 28/28. core2 ML-DSA-44 : 157 999 →
+102 930.
+
+## [0.4.0] — 2026-11-28 — vérifieurs Falcon et ML-DSA complets sur VECOP
+
+Aucun changement du code Go ni de la spécification. Contient aussi les fichiers
+du zip 0.3.4 (étape 8 de `rebuild_and_test.sh` contre ETHFALCON falcon8).
+
+### Ajouté
+- `pqverifiers/` (ADR-008) : Falcon-512 et Falcon-1024 (ETHFALCON 189c486),
+  ML-DSA-44, 65 et 87 (ETHDILITHIUM d46aa70), où seule la chaîne NTT passe par
+  VECOP ; overlay sur les dépôts amont clonés par `setup.sh`, générateurs et
+  modèles sur le miroir VECOP (`gen/`, `regen.sh`), harnais py-evm (`bench/`),
+  tests forge avec `VecopMock` (miroir Yul de VECOP).
+- Keccak-f[1600] bitslicé sur VECOP, precompile et opcode
+  (`gen/gen_keccak_vecop.py`, `bench/bench_keccak.py`) : mesure qui fonde
+  l'ADR-009.
+
+### Vérifié
+- 100 KAT NIST par schéma acceptés par les deux versions ; ACVP ML-DSA-65 et
+  87 : décisions identiques à l'amont ; signatures altérées rejetées.
+
+### Mesuré (harnais py-evm, table provisoire v0.3.0, KAT NIST 0)
+
+| Schéma | Amont | NVMpy (precompile) | Écart |
+|---|---:|---:|---:|
+| Falcon-512 | 646 615 | 542 519 | −16,1 % |
+| Falcon-1024 | 1 185 671 | 943 202 | −20,4 % |
+| ML-DSA-44 | 997 652 | 625 951 | −37,3 % |
+| ML-DSA-65 | 1 208 141 | 676 628 | −44,0 % |
+| ML-DSA-87 | 1 652 850 | 838 341 | −49,3 % |
+
+Keccak-f[1600] : helper EVM 44 007 gas, VECOP bitslicé 240 301 (precompile) et
+212 437 (opcode).
+
+## [0.3.4] — 2026-11-28 — référence ETHFALCON SWAR dans rebuild_and_test
+
+Aucun changement du code Go ni de la spécification.
+
+### Changé
+- `rebuild_and_test.sh`, étape 8 : les lignes « Pure Yul » mesuraient
+  `FalconNTT_Yul.sol`, une ancienne NTT Yul scalaire de NVMpy. Remplacées par
+  le calcul s1 = INTT(NTT(s2) ∘ h) depuis s2 et la clé compacts, des deux
+  côtés : NVMpy (`FalconHalfMulBench`, même chaîne que
+  `ZKNOX_falcon_NVMpy.halfMul`) et ETHFALCON falcon8 SWAR (`Falcon8Ref`). Le
+  falcon8 ne sépare pas la NTT directe de l'inverse : la comparaison porte
+  sur la chaîne entière. `FalconNTT_Yul` reste déployé pour la vérification
+  croisée des NTT.
+- Étape 7 : s1 de NVMpy égal à celui d'ETHFALCON falcon8 sur deux paires
+  (s2, h) pseudo-aléatoires.
+
+### Ajouté
+- `solidity/ethfalcon_ref/` : projet foundry séparé, profil d'ETHFALCON
+  (optimizer_runs 1e6, via-IR, solc 0.8.30), avec `ZKNOX_NTT_falcon8.sol`
+  copié sans modification d'ETHFALCON exp/pq-verifier-gas 012e080 et
+  l'enveloppe `Falcon8Ref.sol`.
+- `solidity/src/falcon/FalconHalfMulBench.sol`.
+
+### Mesuré (harnais py-evm, table provisoire v0.3.0)
+
+| s1 = INTT(NTT(s2) ∘ h), `gasHalfMul` | Gas |
+|---|---:|
+| NVMpy (VECOP) | 72 588 |
+| ETHFALCON falcon8 SWAR (012e080) | 157 938 |
+
 ## [0.3.3] — 2026-11-28 — tests de rebuild_and_test et test_opcode réparés
 
 Delta sur la 0.3.0 (les zips 0.3.1 et 0.3.2, qui la reprenaient en entier,

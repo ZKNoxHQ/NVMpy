@@ -1,0 +1,7 @@
+
+# NVMpy pqverifiers (appended by NVMpy/pqverifiers/setup.sh): Prague bytecode for the
+# py-evm harness, and a gas limit that lets VecopMock (VECOP in EVM code) run the
+# ML-DSA-65/87 verifications in forge
+[profile.nvmpy]
+evm_version = "prague"
+gas_limit = 72057594037927935

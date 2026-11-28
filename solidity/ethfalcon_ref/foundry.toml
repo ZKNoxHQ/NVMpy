@@ -1,0 +1,15 @@
+# ETHFALCON reference (ZKNOX_NTT_falcon8), built with ETHFALCON's own profile
+# (exp/pq-verifier-gas foundry.toml): the SWAR kernels rely on optimizer_runs
+# 1e6 to keep their 32-byte constants as PUSH32, and on via-IR with solc 0.8.30.
+[profile.default]
+src = "src"
+out = "out"
+libs = []
+optimizer = true
+optimizer_runs = 1000000
+via_ir = true
+evm_version = "cancun"
+solc_version = "0.8.30"
+
+[lint]
+lint_on_build = false

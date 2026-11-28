@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""Keccak-f[1600] on VECOP, bitsliced (one state bit per u32 lane), as a pure Yul object.
+
+Representation: lane value v stands for the bit v mod 2 (parity form). ADD and MUL modulo 2^32
+keep parities (2^32 is even), so XOR = ADD, AND = MUL and nothing is ever reduced inside the
+permutation; the output packing reads bit 0 of each lane.
+State layout (2048 lanes, 1600 used): lane(x, y, z) = 320*y + 64*x + z.
+
+Round (theta, rho, pi, chi, iota), VECOP calls in [brackets], the rest is MCOPY:
+  rows -> X (stride 512) ; [ADD 1024] [ADD 512] [ADD 512 with row 4] -> T = column parities C
+  E = [C[x-1, z] | C[x+1, z-1]] by 12 MCOPY ; [ADD 512] -> D ; D tiled 5 times after S
+  [ADD 2048] theta(S) ; [PERMUTE 2048] a = rho/pi(theta(S)) ; b, c = a shifted in x (20 MCOPY)
+  [MUL 2048] u = b*c ; [ADD 2048] v = c + a ; [ADD 2048] S = u + v ; iota by MSTORE8 on bit 0.
+State in/out: 25 x u64 lanes (one per calldata word) spread to / packed from the bit lanes in EVM.
+
+Usage: gen_keccak_vecop.py pre|op out.yul
+"""
+import sys
+
+R = [[0, 36, 3, 41, 18], [1, 44, 10, 45, 2], [62, 6, 43, 15, 61], [28, 55, 25, 21, 56], [27, 20, 39, 8, 14]]
+RC = [0x0000000000000001, 0x0000000000008082, 0x800000000000808A, 0x8000000080008000, 0x000000000000808B,
+      0x0000000080000001, 0x8000000080008081, 0x8000000000008009, 0x000000000000008A, 0x0000000000000088,
+      0x0000000080008009, 0x000000008000000A, 0x000000008000808B, 0x800000000000008B, 0x8000000000008089,
+      0x8000000000008003, 0x8000000000008002, 0x8000000000000080, 0x000000000000800A, 0x800000008000000A,
+      0x8000000080008081, 0x8000000000008080, 0x0000000080000001, 0x8000000080008008]
+FLAG = {"ADD": 0x2b, "MUL": 0x2a, "PERMUTE": 0x50}
+IDX = {"ADD": 0, "MUL": 2, "PERMUTE": 4}
+
+
+def lane(x, y, z):
+    return 320 * y + 64 * x + z
+
+
+def table_a():
+    t = [0xffffffff] * 2048
+    for X in range(5):
+        for Y in range(5):
+            y = X
+            x = (Y - 3 * X) * 3 % 5
+            for z in range(64):
+                t[lane(X, Y, z)] = lane(x, y, (z - R[x][y]) % 64)
+    return b"".join(v.to_bytes(4, "big") for v in t)
+
+
+# byte offsets from B
+V = 8192
+IA = 96;   TH = IA + V           # [hdr | Ia | thetaS]
+S = TH + V + 96; DB = S + V      # [hdr | S | Dbuf]
+WB = DB + V + 96; WC = WB + V; WA = WC + V
+X = WB; E = WA; DV = WA + 4096; T = WA + 6144
+END = WA + V
+
+
+def vcall(mode, op, n, inbit, win, out, mod=0):
+    if mode == "pre":
+        h = win - 96
+        return (f"mstore(add(B, {h}), {FLAG[op]}) mstore(add(B, {h + 32}), {mod}) mstore(add(B, {h + 64}), {inbit})\n"
+                f"        if iszero(staticcall(gas(), 0x20, add(B, {h}), {96 + 8 * n}, add(B, {out}), {4 * n})) {{ revert(0, 0) }}")
+    return f"if verbatim_6i_1o(hex\"4c\", add(B, {win}), {8 * n}, add(B, {out}), {inbit}, {IDX[op]}, {mod}) {{ revert(0, 0) }}"
+
+
+def mc(dst, src, ln):
+    return f"mcopy(add(B, {dst}), add(B, {src}), {ln})"
+
+
+def round_body(mode):
+    L = []
+    for y in range(5):                                   # rows to stride-512 buffer
+        L.append(mc(X + 2048 * y, S + 1280 * y, 1280))
+    L.append(vcall(mode, "ADD", 1024, 10, X, X))         # r0+r2 | r1+r3
+    L.append(vcall(mode, "ADD", 512, 9, X, X + 6144))    # r0+r1+r2+r3 next to r4
+    L.append(vcall(mode, "ADD", 512, 9, X + 6144, T))    # C[x, z] at 64x + z
+    L.append(mc(E, T + 1024, 256)); L.append(mc(E + 256, T, 1024))   # C[x-1, z]
+    for x in range(5):                                   # C[x+1, z-1]
+        x1 = (x + 1) % 5
+        L.append(mc(E + 2048 + 256 * x, T + 256 * x1 + 252, 4))
+        L.append(mc(E + 2048 + 256 * x + 4, T + 256 * x1, 252))
+    L.append(vcall(mode, "ADD", 512, 9, E, DV))          # D
+    for y in range(5):
+        L.append(mc(DB + 1280 * y, DV, 1280))
+    L.append(vcall(mode, "ADD", 2048, 11, S, TH))        # theta(S)
+    L.append(vcall(mode, "PERMUTE", 2048, 11, IA, WA))   # a = B[x, y]
+    for y in range(5):
+        r = WA + 1280 * y
+        L.append(mc(WB + 1280 * y, r + 256, 1024)); L.append(mc(WB + 1280 * y + 1024, r, 256))   # B[x+1]
+        L.append(mc(WC + 1280 * y, r + 512, 768)); L.append(mc(WC + 1280 * y + 768, r, 512))     # B[x+2]
+    L.append(vcall(mode, "MUL", 2048, 11, WB, WB))       # u = b c
+    L.append(vcall(mode, "ADD", 2048, 11, WC, WC))       # v = c + a
+    L.append(vcall(mode, "ADD", 2048, 11, WB, S))        # S = a + c + b c = chi
+    for p in (0, 1, 3, 7, 15, 31, 63):                   # iota on bit 0 of lanes (0, 0, p)
+        a = S + 4 * p + 3
+        L.append(f"mstore8(add(B, {a}), xor(byte(0, mload(add(B, {a}))), and(shr({p}, rc), 1)))")
+    return "\n        ".join(L)
+
+
+def emit(mode):
+    rcs = "".join(v.to_bytes(8, "big").hex() for v in RC)
+    mc_spread = sum(1 << (224 - 33 * k) for k in range(7))
+    m1 = sum(1 << (32 * m) for m in range(8))
+    g = sum(1 << (231 - 33 * m) for m in range(8))
+    return f"""/// Keccak-f[1600] bitsliced on VECOP ({'precompile 0x20' if mode == 'pre' else 'opcode 0x4c'}), generated by gen_keccak_vecop.py
+/// calldata: 25 words (lane x + 5y, u64) -> returns 25 words then gas [memory, spread, 24 rounds, pack]
+object "KeccakVecop" {{
+  code {{ datacopy(0, dataoffset("runtime"), datasize("runtime")) return(0, datasize("runtime")) }}
+  object "runtime" {{
+    code {{
+      let B := 0x100
+      let g0 := gas()
+      mstore(add(B, {END}), 0)
+      datacopy(add(B, {IA}), dataoffset("Ia"), {V})
+      let g1 := gas()
+      for {{ let i := 0 }} lt(i, 25) {{ i := add(i, 1) }} {{
+        let L := calldataload(mul(i, 32))
+        let dst := add(B, add({S}, add(mul(div(i, 5), 1280), mul(mod(i, 5), 256))))
+        for {{ let w := 0 }} lt(w, 8) {{ w := add(w, 1) }} {{
+          let v := shr(mul(w, 8), L)
+          mstore(add(dst, mul(w, 32)), or(mul(and(v, 0x7f), {hex(mc_spread)}), and(shr(7, v), 1)))
+        }}
+      }}
+      let g2 := gas()
+      datacopy(0, dataoffset("RC"), 192)
+      for {{ let r := 0 }} lt(r, 24) {{ r := add(r, 1) }} {{
+        let rc := shr(192, mload(mul(r, 8)))
+        {round_body(mode)}
+      }}
+      let g3 := gas()
+      for {{ let i := 0 }} lt(i, 25) {{ i := add(i, 1) }} {{
+        let src := add(B, add({S}, add(mul(div(i, 5), 1280), mul(mod(i, 5), 256))))
+        let L := 0
+        for {{ let w := 0 }} lt(w, 8) {{ w := add(w, 1) }} {{
+          let byt := and(shr(224, mul(and(mload(add(src, mul(w, 32))), {hex(m1)}), {hex(g)})), 0xff)
+          L := or(L, shl(mul(w, 8), byt))
+        }}
+        mstore(add(B, add({END + 64}, mul(i, 32))), L)
+      }}
+      let g4 := gas()
+      let o := add(B, {END + 64 + 800})
+      mstore(o, sub(g0, g1)) mstore(add(o, 32), sub(g1, g2)) mstore(add(o, 64), sub(g2, g3)) mstore(add(o, 96), sub(g3, g4))
+      return(add(B, {END + 64}), 928)
+    }}
+    data "Ia" hex"{table_a().hex()}"
+    data "RC" hex"{rcs}"
+  }}
+}}
+"""
+
+
+if __name__ == "__main__":
+    open(sys.argv[2], "w").write(emit(sys.argv[1]))

@@ -145,6 +145,10 @@ echo -e "${BOLD}── Step 5 : Compile & deploy ──${NC}"
 cd "$SOLIDITY_DIR"
 forge build --force 2>&1 | tail -3
 ok "forge build"
+# ETHFALCON reference, own foundry project (ETHFALCON profile: optimizer_runs 1e6)
+if (cd "$SOLIDITY_DIR/ethfalcon_ref" && forge build 2>&1 | tail -1); then
+    ok "forge build ethfalcon_ref"
+fi
 
 deploy() {
     local bc=$(forge inspect "$1" bytecode 2>/dev/null | tr -d '[:space:]')
@@ -164,6 +168,9 @@ PACKED=$(deploy FalconNTT_Packed)   && ok "FalconNTT_Packed  -> $PACKED" || die 
 BENCH=$(deploy VecOpBench)          && ok "VecOpBench        -> $BENCH"  || die "deploy Bench"
 YUL=$(deploy FalconNTT_Yul 2>/dev/null) && ok "FalconNTT_Yul     -> $YUL" \
     || { YUL=""; info "FalconNTT_Yul not available"; }
+HMUL=$(deploy FalconHalfMulBench)  && ok "FalconHalfMulBench -> $HMUL" || die "deploy FalconHalfMulBench"
+REF8=$(cd "$SOLIDITY_DIR/ethfalcon_ref" && deploy Falcon8Ref) && ok "Falcon8Ref (ETHFALCON) -> $REF8" \
+    || { REF8=""; info "Falcon8Ref not available"; }
 sleep 1
 
 # ═════════════════════════════════════════════════════════════════
@@ -220,6 +227,26 @@ if [ -n "$YUL" ]; then
     else fail "Forward mismatch"; fi
 else info "Yul not deployed — skip"; fi
 
+# NVMpy against the ETHFALCON SWAR reference on s1 = INTT(NTT(s2) o h): same
+# compact s2 and key, same canonical compact s1 (two pseudo-random pairs).
+if [ -n "$REF8" ]; then
+    HM_OK=1
+    for seed in 1 2; do
+        read -r S2_ARGS H_ARGS < <(python3 -c "
+import random
+r = random.Random($seed)
+c = lambda: ','.join(str(sum(r.randrange(12289) << (16 * j) for j in range(16))) for _ in range(32))
+print(c(), c())")
+        HM_N=$(timeout 120 cast call --rpc-url "$RPC" --from "$ACCOUNT" "$HMUL" \
+            "halfMul(uint256[],uint256[])(uint256[])" "[$S2_ARGS]" "[$H_ARGS]" 2>/dev/null || echo "ERROR")
+        HM_R=$(timeout 120 cast call --rpc-url "$RPC" --from "$ACCOUNT" "$REF8" \
+            "halfMul(uint256[],uint256[])(uint256[])" "[$S2_ARGS]" "[$H_ARGS]" 2>/dev/null || echo "ERROR")
+        { [ "$HM_N" != "ERROR" ] && [ "$HM_N" = "$HM_R" ]; } || HM_OK=0
+    done
+    if [ "$HM_OK" = 1 ]; then ok "s1 = INTT(NTT(s2)·h): NVMpy == ETHFALCON falcon8"
+    else fail "s1 = INTT(NTT(s2)·h): NVMpy != ETHFALCON falcon8"; fi
+else info "Falcon8Ref not deployed — skip"; fi
+
 # ═════════════════════════════════════════════════════════════════
 #  Step 8: Gas benchmarks — individual operations
 # ═════════════════════════════════════════════════════════════════
@@ -255,8 +282,8 @@ G_REP64=$(bench "$BENCH" "benchRepeat512K64")
 # NTT
 G_NTT_FWD=$(bench "$PACKED" "gasNttForward")
 G_NTT_INV=$(bench "$PACKED" "gasNttInverse")
-G_YUL_FWD=$(bench "${YUL:-}" "gasNttFwdYul")
-G_YUL_INV=$(bench "${YUL:-}" "gasNttInvYul")
+G_HM_NVMPY=$(bench "$HMUL" "gasHalfMul")
+G_HM_REF8=$(bench "${REF8:-}" "gasHalfMul")
 
 echo -e "${BOLD}  ┌────────────────────────────────────┬──────────┐${NC}"
 echo -e "${BOLD}  │  Operation                         │  Gas     │${NC}"
@@ -274,16 +301,18 @@ printf   "  │  WHERE      N=512  alternating     │ %8s │\n" "${G_WHERE512:
 printf   "  │  REPEAT     N=512  K=2             │ %8s │\n" "${G_REP2:-err}"
 printf   "  │  REPEAT     N=512  K=64            │ %8s │\n" "${G_REP64:-err}"
 echo -e "${BOLD}  ├────────────────────────────────────┼──────────┤${NC}"
-printf   "  │  NTT-512 Fwd  (Pure Yul)          │ %8s │\n" "${G_YUL_FWD:-n/a}"
-printf   "  │  NTT-512 Fwd  (Packed+VECOP)      │ %8s │\n" "${G_NTT_FWD:-err}"
-printf   "  │  NTT-512 Inv  (Pure Yul)          │ %8s │\n" "${G_YUL_INV:-n/a}"
-printf   "  │  NTT-512 Inv  (Packed+VECOP)      │ %8s │\n" "${G_NTT_INV:-err}"
+printf   "  │  NTT-512 Fwd  (Packed+VECOP)       │ %8s │\n" "${G_NTT_FWD:-err}"
+printf   "  │  NTT-512 Inv  (Packed+VECOP)       │ %8s │\n" "${G_NTT_INV:-err}"
+echo -e "${BOLD}  ├────────────────────────────────────┼──────────┤${NC}"
+printf   "  │  s1 chain  NVMpy (VECOP)           │ %8s │\n" "${G_HM_NVMPY:-err}"
+printf   "  │  s1 chain  ETHFALCON falcon8 SWAR  │ %8s │\n" "${G_HM_REF8:-n/a}"
 echo -e "${BOLD}  └────────────────────────────────────┴──────────┘${NC}"
+echo "  s1 chain = INTT(NTT(s2)·h) from compact s2 and h (ETHFALCON exp/pq-verifier-gas 012e080)"
 
-if [ -n "$G_YUL_FWD" ] && [ -n "$G_NTT_FWD" ] && [ "$G_NTT_FWD" -gt 0 ] 2>/dev/null; then
-    RATIO=$(python3 -c "print(f'{int(${G_YUL_FWD})/int(${G_NTT_FWD}):.1f}')")
+if [ -n "$G_HM_REF8" ] && [ -n "$G_HM_NVMPY" ] && [ "$G_HM_NVMPY" -gt 0 ] 2>/dev/null; then
+    RATIO=$(python3 -c "print(f'{int(${G_HM_REF8})/int(${G_HM_NVMPY}):.1f}')")
     echo ""
-    echo -e "  ${GREEN}Speedup: Pure Yul / VECOP = ${RATIO}×${NC}"
+    echo -e "  ${GREEN}s1 chain: ETHFALCON falcon8 / NVMpy = ${RATIO}×${NC}"
 fi
 
 # ═════════════════════════════════════════════════════════════════
@@ -332,6 +361,12 @@ if fwd > 0:
     print(f'  NTT-512 forward:  {fwd:6d} gas = {fwd/512:.1f}/coeff')
     print(f'  NTT-512 inverse:  {inv:6d} gas = {inv/512:.1f}/coeff')
     print(f'  NTT roundtrip:    {fwd+inv:6d} gas = {(fwd+inv)/512:.1f}/coeff')
+hm = int('${G_HM_NVMPY:-0}' or '0')
+r8 = int('${G_HM_REF8:-0}' or '0')
+if hm > 0:
+    print(f'  s1 chain NVMpy:   {hm:6d} gas = {hm/512:.1f}/coeff')
+if r8 > 0:
+    print(f'  s1 chain falcon8: {r8:6d} gas = {r8/512:.1f}/coeff (ETHFALCON SWAR)')
 "
 
 echo ""
