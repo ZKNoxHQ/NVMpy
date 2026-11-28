@@ -16,10 +16,13 @@ signature que les vérifieurs amont ; les deux versions sont mesurées sur les m
 
 ## Reproduire
 
-Prérequis : forge, git, Python avec py-evm et eth_abi (ceux de `tools/gasbench`) ; les clés
-ML-DSA des KAT sont produites par le `pythonref` d'ETHDILITHIUM
-(`pip install -r build/ethdilithium/pythonref/requirements.txt` s'il manque pycryptodome ou
-polyntt).
+Prérequis : forge, git, Python avec py-evm et eth_abi (ceux de `tools/gasbench`, vérifiés
+par `run.sh`) ; les clés ML-DSA des KAT sont produites par le `pythonref` d'ETHDILITHIUM, qui
+demande polyntt et pycryptodome (vérifiés par `setup.sh`) :
+
+```bash
+python3 -m pip install 'polyntt @ git+https://github.com/ZKNoxHQ/NTT.git@main#subdirectory=assets/pythonref/' pycryptodome
+```
 
 ```bash
 cd ~/Desktop/github/work_NVMpy/pqverifiers

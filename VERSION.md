@@ -1,5 +1,15 @@
 # VERSION.md — changelog
 
+## [0.4.2] — 2026-11-28 — pqverifiers : prérequis vérifiés
+
+### Corrigé
+- `setup.sh` s'arrêtait sur une trace Python (`No module named 'polyntt'`) à la
+  génération des KAT ML-DSA : il vérifie polyntt et pycryptodome avant de
+  cloner et donne la commande d'installation ; les fichiers KAT sont écrits
+  dans un fichier temporaire puis renommés, un échec ne laisse plus de fichier
+  partiel que la relance prendrait pour complet.
+- `run.sh` vérifie py-evm et eth_abi avant la partie harnais.
+
 ## [0.4.1] — 2026-11-28 — ML-DSA : UseHint et w1Encode sur VECOP
 
 Aucun changement du code Go ni de la spécification. Contient aussi les fichiers

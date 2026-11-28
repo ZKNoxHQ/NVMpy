@@ -25,6 +25,13 @@ fetch_rev() {
   echo "$(basename "$dir"): $(git -C "$dir" log -1 --format='%h %s' | cut -c1-90)"
 }
 
+# the ML-DSA KAT keys are expanded by ETHDILITHIUM's pythonref (dilithium_py): polyntt, pycryptodome
+if ! python3 -c "import polyntt, Crypto" 2>/dev/null; then
+  echo "missing Python modules for the ML-DSA KAT keys (polyntt, pycryptodome), install them with:" >&2
+  echo "  python3 -m pip install 'polyntt @ git+https://github.com/ZKNoxHQ/NTT.git@main#subdirectory=assets/pythonref/' pycryptodome" >&2
+  exit 1
+fi
+
 echo "== upstream"
 fetch_rev "$B/ethfalcon" "$EF_URL" "$EF_REV"
 fetch_rev "$B/ethdilithium" "$ED_URL" "$ED_REV"
@@ -38,7 +45,7 @@ echo "== ML-DSA NIST KAT (keys in the calldata form of ZKNOX_dilithium{,65,87})"
 mkdir -p "$B/ethdilithium/nvmpy_vectors" "$B/ethdilithium/test/KAT/nvmpy"
 for l in 44 65 87; do
   f="$B/ethdilithium/nvmpy_vectors/kat$l.json"
-  [ -s "$f" ] || (cd "$B/ethdilithium" && python3 "$H/gen/gen_kat_mldsa.py" "$l" 100 "$f")
+  [ -s "$f" ] || { (cd "$B/ethdilithium" && python3 "$H/gen/gen_kat_mldsa.py" "$l" 100 "$f.tmp") && mv "$f.tmp" "$f"; }
   python3 -c "import json,sys; d=json.load(open(sys.argv[1])); d['vectors']=d['vectors'][:10]; d['count']=10; json.dump(d, open(sys.argv[2],'w'))" \
     "$f" "$B/ethdilithium/test/KAT/nvmpy/kat${l}_10.json"
 done

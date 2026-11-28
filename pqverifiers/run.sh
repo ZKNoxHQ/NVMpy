@@ -11,6 +11,10 @@ echo "== forge: Falcon-512 / Falcon-1024 (NIST KAT, products, tampering)"
 echo "== forge: ML-DSA-44/65/87 (NIST KAT, tampering, w1 against the repo core2 with arbitrary hints)"
 (cd "$B/ethdilithium" && FOUNDRY_PROFILE=nvmpy forge test --match-contract 'NVMpy(MLDSA|Core2)Test' -vv)
 [ "${QUICK:-0}" = 1 ] && exit 0
+if ! python3 -c "import eth, eth_abi" 2>/dev/null; then
+  echo "py-evm and eth_abi missing (tools/gasbench): python3 -m pip install py-evm eth-abi" >&2
+  exit 1
+fi
 
 cd "$H/bench"
 echo "== VecopMock against the VECOP mirror (fuzz)"
