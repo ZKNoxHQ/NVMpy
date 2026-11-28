@@ -69,7 +69,7 @@ object "FalconNTT_Inv_Opcode" {
                 }
                 // OPT 2: post-loop n^-1 scaling has been fused into the s=8 twiddles.
                 // Return
-                let retOff := mload(0x40)
+                let retOff := add(B, 12288) // no free memory pointer in pure Yul: return buffer after the scratch area
                 mstore(retOff, 0x20)
                 mstore(add(retOff, 0x20), 512)
                 for { let i := 0 } lt(i, 64) { i := add(i, 1) } {

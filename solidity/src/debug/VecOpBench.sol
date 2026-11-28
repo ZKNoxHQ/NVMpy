@@ -2,6 +2,8 @@
 pragma solidity ^0.8.24;
 
 /// @title VecOpBench — Gas benchmarks for each VECOP precompile operation
+/// @dev Input = 96-byte header + 2N lanes (8N bytes) exactly: since v0.2.0 any
+///      other length is rejected (staticcall fails, the bench reverts).
 contract VecOpBench {
 
     function _benchOp(uint256 opCode, uint256 modulus, uint256 N, uint256 inBit) internal view returns (uint256 gasUsed) {
@@ -50,7 +52,7 @@ contract VecOpBench {
             let N := 256
             let totalLanes := 512
             let packedLen := 2048
-            let inputLen := 2208
+            let inputLen := 2144 // 96 + 8N (N = 256)
             let buf := mload(0x40)
             mstore(0x40, add(buf, add(inputLen, packedLen)))
 
@@ -80,7 +82,7 @@ contract VecOpBench {
         assembly {
             let N := 256
             let packedLen := 2048
-            let inputLen := 2208
+            let inputLen := 2144 // 96 + 8N (N = 256)
             let buf := mload(0x40)
             mstore(0x40, add(buf, add(inputLen, packedLen)))
 
@@ -114,7 +116,7 @@ contract VecOpBench {
     function benchWhere256() external view returns (uint256 gasUsed) {
         assembly {
             let packedLen := 2048
-            let inputLen := 2208
+            let inputLen := 2144 // 96 + 8N (N = 256)
             let buf := mload(0x40)
             mstore(0x40, add(buf, add(inputLen, packedLen)))
 
@@ -136,7 +138,7 @@ contract VecOpBench {
     function benchWhere512() external view returns (uint256 gasUsed) {
         assembly {
             let packedLen := 4096
-            let inputLen := 4256
+            let inputLen := 4192 // 96 + 8N (N = 512)
             let buf := mload(0x40)
             mstore(0x40, add(buf, add(inputLen, packedLen)))
 
@@ -159,7 +161,7 @@ contract VecOpBench {
     function benchRepeat512K2() external view returns (uint256 gasUsed) {
         assembly {
             let packedLen := 4096
-            let inputLen := 4256
+            let inputLen := 4192 // 96 + 8N (N = 512)
             let buf := mload(0x40)
             mstore(0x40, add(buf, add(inputLen, packedLen)))
 
@@ -169,6 +171,7 @@ contract VecOpBench {
             mstore(add(buf, 160), 0x000005c700003001000000000000000000000000000000000000000000000000)
 
             let outPtr := add(buf, inputLen)
+            mstore(sub(outPtr, 32), 0) // last input word: input memory expanded before the measure, as in the other benches
             let g0 := gas()
             if iszero(staticcall(gas(), 0x20, buf, inputLen, outPtr, packedLen)) { revert(0,0) }
             gasUsed := sub(g0, gas())
@@ -178,7 +181,7 @@ contract VecOpBench {
     function benchRepeat512K64() external view returns (uint256 gasUsed) {
         assembly {
             let packedLen := 4096
-            let inputLen := 4256
+            let inputLen := 4192 // 96 + 8N (N = 512)
             let buf := mload(0x40)
             mstore(0x40, add(buf, add(inputLen, packedLen)))
 
@@ -191,6 +194,7 @@ contract VecOpBench {
             }
 
             let outPtr := add(buf, inputLen)
+            mstore(sub(outPtr, 32), 0) // last input word: input memory expanded before the measure, as in the other benches
             let g0 := gas()
             if iszero(staticcall(gas(), 0x20, buf, inputLen, outPtr, packedLen)) { revert(0,0) }
             gasUsed := sub(g0, gas())

@@ -60,6 +60,12 @@ if [ "$HAS_AVX2" = 1 ]; then
     cp "$SCRIPT_DIR/precompile/contracts_vecop_ckernel.go" "$VMDIR/"
     cp "$SCRIPT_DIR/precompile/tests/contracts_vecop_diff_test.go" "$VMDIR/"
 fi
+# Opcode integrated earlier: refresh its handler so that core/vm builds against
+# the current VECOP core (same function names in the jump table entry).
+if [ -f "$VMDIR/instructions_vecop.go" ]; then
+    cp "$SCRIPT_DIR/opcode/instructions_vecop.go" "$VMDIR/"
+    info "Opcode handler refreshed (instructions_vecop.go)"
+fi
 ok "Files copied (AVX2: $HAS_AVX2)"
 
 cd "$GETH_DIR"

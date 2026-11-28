@@ -42,6 +42,7 @@ cd tools/gasbench
 | `malleability.py` | s2 non canonique (c -> c + q) : 0 attendu depuis la v0.2.0 |
 | `diff_kernels.py` | fuzz différentiel miroir Go contre noyau C/AVX2, rejets des formes invalides |
 | `gather_overflow.c` | contrôle ASan des formes qui débordaient avant la v0.2.0 |
+| `opcode_ntt.py` | NTT Falcon par l'opcode 0x4c (`nvmevm_opcode.py`) contre la NTT du precompile : sorties et gas |
 
 Résultats au 2026-11-28 (v0.3.0, table provisoire) :
 
@@ -51,4 +52,9 @@ ZKNOX_falcon_NVMpy.verifyPacked 340 924
 ZKNOX_ethfalcon_NVMpy.verify    346 345  (moyenne 5 KAT)
 ZKNOX_dilithium_NVMpy           2 108 057 (378 appels VECOP, table 35 424)
 NTT directe isolée               21 573
+NTT-512 FalconNTT_Fwd/Inv        22 489 / 22 504 (precompile)
+NTT-512 opcode 0x4c (Yul)        12 174 / 12 078
 ```
+
+`opcode_ntt.py` compile les deux fichiers de `opcode/solidity/` avec solc
+(`--solc` pour un autre binaire).

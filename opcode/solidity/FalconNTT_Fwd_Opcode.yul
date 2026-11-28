@@ -54,7 +54,7 @@ object "FalconNTT_Fwd_Opcode" {
                     pop(verbatim_6i_1o(hex"4c", add(B, 6144), 4096, B, 9, 8, or(2, shl(16, shl(s, 1)))))
                 }
                 // Return packed result as uint256[]
-                let retOff := mload(0x40)
+                let retOff := add(B, 12288) // no free memory pointer in pure Yul: return buffer after the scratch area
                 mstore(retOff, 0x20)
                 mstore(add(retOff, 0x20), 512)
                 for { let i := 0 } lt(i, 64) { i := add(i, 1) } {

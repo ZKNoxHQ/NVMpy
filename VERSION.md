@@ -1,5 +1,58 @@
 # VERSION.md — changelog
 
+## [0.3.3] — 2026-11-28 — tests de rebuild_and_test et test_opcode réparés
+
+Delta sur la 0.3.0 (les zips 0.3.1 et 0.3.2, qui la reprenaient en entier,
+n'ont pas été appliqués). Code Go et spécification inchangés : une table
+calibrée sur le Run 0.3.0 reste valable, le zip ne la contient pas.
+
+### Corrigé
+- `rebuild_and_test.sh`, étape 7 : comparait `FalconNTT_Packed.nttForward` à
+  `FalconNTT_Yul.nttFwdVecop`, fonction qui n'existe plus : échec à chaque
+  lancement. Remplacé par une vérification croisée contre la NTT Yul pure
+  (`nttFwdYul` / `nttInvYul`) : mêmes évaluations, ordre de sortie différent
+  (bit-reversed côté Yul, disposition des lanes VECOP côté Packed). L'ordre est
+  lu sur NTT(X), dont les 512 valeurs sont distinctes, puis vérifié sur un
+  second polynôme ; l'inverse est comparé sur un vecteur du domaine NTT
+  (`scripts/ntt_crosscheck.py`). Même correction dans `run_packed.sh`
+  (`scripts/` et `solidity/`).
+- `VecOpBench.sol` : DOT, PERMUTE, WHERE et REPEAT passaient 64 octets de
+  trop (2208 au lieu de 2144 pour N = 256, 4256 au lieu de 4192 pour N = 512),
+  rejetés depuis la 0.2.0 : « err » dans le tableau de l'étape 8. Les benchs
+  REPEAT dilatent la mémoire d'entrée avant la mesure, comme les autres.
+- `FalconNTT_{Fwd,Inv}_Opcode.yul` : `nttForward` / `nttInverse` écrivaient le
+  tableau ABI à `mload(0x40)` = 0 (pas de pointeur de mémoire libre en Yul
+  pur), par-dessus les données lues : seuls les 8 premiers coefficients
+  sortaient justes. Tampon de retour placé après la zone de travail. Les
+  fonctions `gas*` et `*Hash` n'étaient pas touchées.
+- `calibrate.sh` : si l'opcode est déjà intégré dans `core/vm`, son handler
+  est rafraîchi avant les benchmarks (un ancien `instructions_vecop.go` avec
+  cgo empêchait de sortir les fichiers C pour la passe pur Go).
+- `rebuild_and_test.sh` installe aussi `vecop_gas_table.go` (sans opcode, la
+  table de `core/vm` restait celle de la dernière calibration).
+- `test_opcode.sh` : le gas de la NTT s'affichait « ? ». cast annote les
+  valeurs ≥ 10 000 (`12174 [1.217e4]`) ; seul le premier champ est lu, comme
+  dans `rebuild_and_test.sh`.
+
+### Ajouté
+- `test_opcode.sh`, étape 6 : hachés de la NTT directe et inverse égaux à ceux
+  du precompile (FalconNTT_Fwd / FalconNTT_Inv), aller-retour par l'ABI.
+- `tools/gasbench/nvmevm_opcode.py` (VECOP en opcode 0x4c dans le harnais) et
+  `opcode_ntt.py` : NTT de l'opcode égale bit à bit à celle du precompile, et
+  gas des deux chemins.
+
+### Mesuré (table provisoire v0.3.0)
+
+Sur le nœud geth de référence, `rebuild_and_test.sh` donne au gas près les
+valeurs du harnais py-evm (VecOpBench ADD/SUB/MUL 466/811, 476/833, 464/818 ;
+NTT Packed 22 489 / 22 504, contre 43 166 / 43 181 avec la table v0.2.1).
+Opcode : harnais seulement, le nœud affichait « ? ».
+
+| NTT-512 | precompile (FalconNTT_Fwd/Inv) | opcode 0x4c (Yul) |
+|---|---:|---:|
+| directe | 22 489 | 12 174 |
+| inverse | 22 504 | 12 078 |
+
 ## [0.3.0] — 2026-11-28 — exécution en une passe (precompile et opcode), opcode en place
 
 Spécification inchangée (format d'entrée, règles de validité, sémantique,

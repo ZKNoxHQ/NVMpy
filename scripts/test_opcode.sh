@@ -117,9 +117,30 @@ ADDR_INV=$(deploy_yul "$FalconNTT_Inv_Opcode_BIN")
 ok "Inv → $ADDR_INV"
 sleep 1
 
+# ── Correctness ──────────────────────────────────────────────────
+# Reference: FalconNTT_Fwd / FalconNTT_Inv (precompile 0x20) on the test
+# polynomial (i*37+5) mod q, same output layout (tools/gasbench/opcode_ntt.py).
+echo ""
+echo -e "${B}── Step 6 : Correctness ──${N}"
+REF_FWD_HASH=0xc216d5689f2e39cde241924dd678cb46f1064d96958040e9ae729f98c043ca31
+REF_INV_HASH=0x5d619e93d33aa15794393d8834d1e99b0b4a008f678f96165a4ed4ee33747db9
+XCHK="$SCRIPT_DIR/scripts/ntt_crosscheck.py"
+c_call() { timeout 120 cast call --rpc-url "$RPC" --from "$ACCOUNT" "$@" 2>/dev/null || echo "ERROR"; }
+H=$(c_call "$ADDR_FWD" "nttForwardHash()(bytes32)")
+[ "$H" = "$REF_FWD_HASH" ] && ok "Forward == precompile NTT" || fail "Forward hash $H"
+H=$(c_call "$ADDR_INV" "nttInverseHash()(bytes32)")
+[ "$H" = "$REF_INV_HASH" ] && ok "Inverse == precompile NTT" || fail "Inverse hash $H"
+POLY_ARGS=""
+for i in $(seq 0 511); do POLY_ARGS="${POLY_ARGS}${POLY_ARGS:+,}$(( (i * 37 + 5) % 12289 ))"; done
+FWD=$(c_call "$ADDR_FWD" "nttForward(uint256[])(uint256[])" "[$POLY_ARGS]")
+if L=$(python3 "$XCHK" list "$FWD"); then
+    INV=$(c_call "$ADDR_INV" "nttInverse(uint256[])(uint256[])" "[$L]")
+    python3 "$XCHK" eq "$INV" "$POLY_ARGS" && ok "Roundtrip (ABI)" || fail "Roundtrip (ABI)"
+else fail "nttForward call"; fi
+
 # ── Benchmark ────────────────────────────────────────────────────
 echo ""
-echo -e "${B}── Step 6 : Benchmark ──${N}"
+echo -e "${B}── Step 7 : Benchmark ──${N}"
 
 bench_opc() {
     local raw=$(timeout 120 cast call --rpc-url "$RPC" --from "$ACCOUNT" "$1" "$2" 2>&1 || true)
@@ -127,7 +148,7 @@ bench_opc() {
         echo "err"
         echo "  $raw" | head -3 >&2
     else
-        python3 -c "v='${raw}'.strip();print(int(v,16) if v.startswith('0x') else int(v))" 2>/dev/null || echo "?"
+        python3 -c "v='${raw}'.split()[0];print(int(v,16) if v.startswith('0x') else int(v))" 2>/dev/null || echo "?"
     fi
 }
 

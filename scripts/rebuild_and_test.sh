@@ -50,6 +50,7 @@ echo -e "${BOLD}── Step 1 : Integrate precompile ──${NC}"
 cp "$SCRIPT_DIR/precompile/contracts_vecop.go"     "$VMDIR/"
 cp "$SCRIPT_DIR/precompile/contracts_vecop_run.go"  "$VMDIR/"
 cp "$SCRIPT_DIR/precompile/contracts_vecop_run_avx2.go" "$VMDIR/"
+cp "$SCRIPT_DIR/precompile/vecop_gas_table.go" "$VMDIR/"
 rm -f "$VMDIR/contracts_vecop_cgo.go"
 
 # AVX2: install C kernel
@@ -191,17 +192,31 @@ run_test "$PACKED" "testConvolution"     "Convolution"
 echo ""
 echo -e "${BOLD}── Step 7 : Cross-compatibility ──${NC}"
 
+# Packed (VECOP) against the pure Yul NTT. Same evaluations, different output
+# order (bit-reversed for Yul, VECOP lane layout for Packed): the order is read
+# on NTT(X) and checked on a second polynomial (scripts/ntt_crosscheck.py).
 if [ -n "$YUL" ]; then
-    POLY_ARGS=""
+    POLY_ARGS=""; X_ARGS=""
     for i in $(seq 0 511); do
         POLY_ARGS="${POLY_ARGS}${POLY_ARGS:+,}$(( (i * 37 + 5) % 12289 ))"
+        X_ARGS="${X_ARGS}${X_ARGS:+,}$(( i == 1 ? 1 : 0 ))"
     done
-    FWD_P=$(timeout 120 cast call --rpc-url "$RPC" --from "$ACCOUNT" \
-        "$PACKED" "nttForward(uint256[])(uint256[])" "[${POLY_ARGS}]" 2>&1 || echo "ERROR")
-    FWD_Y=$(timeout 120 cast call --rpc-url "$RPC" --from "$ACCOUNT" \
-        "$YUL" "nttFwdVecop(uint256[])(uint256[])" "[${POLY_ARGS}]" 2>&1 || echo "ERROR")
-    if [ "$FWD_P" = "$FWD_Y" ] && [ "$FWD_P" != "ERROR" ]; then
-        ok "Forward: Packed == Yul+VECOP"
+    ntt_call() {
+        timeout 120 cast call --rpc-url "$RPC" --from "$ACCOUNT" \
+            "$1" "$2(uint256[])(uint256[])" "[$3]" 2>/dev/null || echo "ERROR"
+    }
+    XCHK="$SCRIPT_DIR/scripts/ntt_crosscheck.py"
+    FX_P=$(ntt_call "$PACKED" nttForward "$X_ARGS")
+    FX_Y=$(ntt_call "$YUL"    nttFwdYul  "$X_ARGS")
+    FA_P=$(ntt_call "$PACKED" nttForward "$POLY_ARGS")
+    FA_Y=$(ntt_call "$YUL"    nttFwdYul  "$POLY_ARGS")
+    if B_Y=$(python3 "$XCHK" fwd "$FX_P" "$FX_Y" "$FA_P" "$FA_Y" "$POLY_ARGS"); then
+        ok "Forward: Packed == pure Yul (up to the output order)"
+        INV_P=$(ntt_call "$PACKED" nttInverse "$POLY_ARGS")
+        INV_Y=$(ntt_call "$YUL"    nttInvYul  "$B_Y")
+        if python3 "$XCHK" eq "$INV_P" "$INV_Y"; then
+            ok "Inverse: Packed == pure Yul"
+        else fail "Inverse mismatch"; fi
     else fail "Forward mismatch"; fi
 else info "Yul not deployed — skip"; fi
 
@@ -282,18 +297,18 @@ python3 -c "
 import sys
 
 ops = {
-    'ADD N=256': '${G_ADD256:-0}',
-    'ADD N=512': '${G_ADD512:-0}',
-    'SUB N=256': '${G_SUB256:-0}',
-    'SUB N=512': '${G_SUB512:-0}',
-    'MUL N=256': '${G_MUL256:-0}',
-    'MUL N=512': '${G_MUL512:-0}',
-    'DOT N=256': '${G_DOT256:-0}',
-    'PERMUTE N=256': '${G_PERM256:-0}',
-    'WHERE N=256': '${G_WHERE256:-0}',
-    'WHERE N=512': '${G_WHERE512:-0}',
-    'REPEAT N=512 K=2': '${G_REP2:-0}',
-    'REPEAT N=512 K=64': '${G_REP64:-0}',
+    'ADD N=256': '${G_ADD256:-}',
+    'ADD N=512': '${G_ADD512:-}',
+    'SUB N=256': '${G_SUB256:-}',
+    'SUB N=512': '${G_SUB512:-}',
+    'MUL N=256': '${G_MUL256:-}',
+    'MUL N=512': '${G_MUL512:-}',
+    'DOT N=256': '${G_DOT256:-}',
+    'PERMUTE N=256': '${G_PERM256:-}',
+    'WHERE N=256': '${G_WHERE256:-}',
+    'WHERE N=512': '${G_WHERE512:-}',
+    'REPEAT N=512 K=2': '${G_REP2:-}',
+    'REPEAT N=512 K=64': '${G_REP64:-}',
 }
 
 print('  Per-element cost (gas / N):')

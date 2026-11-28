@@ -119,32 +119,34 @@ run_test "$PACKED" "runAllTests"         "runAllTests"
 echo ""
 echo -e "${B}── Step 5 : Cross-compatibility ──${N}"
 
-POLY_ARGS=""
+# Packed (VECOP) against the pure Yul NTT. Same evaluations, different output
+# order (bit-reversed for Yul, VECOP lane layout for Packed): the order is read
+# on NTT(X) and checked on a second polynomial (scripts/ntt_crosscheck.py).
+POLY_ARGS=""; X_ARGS=""
 for i in $(seq 0 511); do
     POLY_ARGS="${POLY_ARGS}${POLY_ARGS:+,}$(( (i * 37 + 5) % 12289 ))"
+    X_ARGS="${X_ARGS}${X_ARGS:+,}$(( i == 1 ? 1 : 0 ))"
 done
 
 if [ -n "$YUL" ]; then
-    info "Packed vs Yul+VECOP forward..."
-    FWD_P=$(timeout 120 cast call --rpc-url "$RPC" --from "$ACCOUNT" \
-        "$PACKED" "nttForward(uint256[])(uint256[])" "[${POLY_ARGS}]" 2>&1 || echo "ERROR")
-    FWD_Y=$(timeout 120 cast call --rpc-url "$RPC" --from "$ACCOUNT" \
-        "$YUL" "nttFwdVecop(uint256[])(uint256[])" "[${POLY_ARGS}]" 2>&1 || echo "ERROR")
-    if [ "$FWD_P" = "ERROR" ]; then fail "Packed forward failed"
-    elif [ "$FWD_Y" = "ERROR" ]; then fail "Yul forward failed"
-    elif [ "$FWD_P" = "$FWD_Y" ]; then ok "Forward: Packed == Yul+VECOP"
-    else fail "Forward: Packed != Yul+VECOP"; fi
-
-    if [ "$FWD_P" != "ERROR" ] && [ "$FWD_Y" != "ERROR" ]; then
+    ntt_call() {
+        timeout 120 cast call --rpc-url "$RPC" --from "$ACCOUNT" \
+            "$1" "$2(uint256[])(uint256[])" "[$3]" 2>/dev/null || echo "ERROR"
+    }
+    XCHK="$SCRIPT_DIR/../scripts/ntt_crosscheck.py"
+    info "Packed vs pure Yul forward..."
+    FX_P=$(ntt_call "$PACKED" nttForward "$X_ARGS")
+    FX_Y=$(ntt_call "$YUL"    nttFwdYul  "$X_ARGS")
+    FA_P=$(ntt_call "$PACKED" nttForward "$POLY_ARGS")
+    FA_Y=$(ntt_call "$YUL"    nttFwdYul  "$POLY_ARGS")
+    if B_Y=$(python3 "$XCHK" fwd "$FX_P" "$FX_Y" "$FA_P" "$FA_Y" "$POLY_ARGS"); then
+        ok "Forward: Packed == pure Yul (up to the output order)"
         info "Inverse..."
-        INV_P=$(timeout 120 cast call --rpc-url "$RPC" --from "$ACCOUNT" \
-            "$PACKED" "nttInverse(uint256[])(uint256[])" "$FWD_P" 2>&1 || echo "ERROR")
-        INV_Y=$(timeout 120 cast call --rpc-url "$RPC" --from "$ACCOUNT" \
-            "$YUL" "nttInvVecop(uint256[])(uint256[])" "$FWD_Y" 2>&1 || echo "ERROR")
-        if [ "$INV_P" = "ERROR" ] || [ "$INV_Y" = "ERROR" ]; then fail "Inverse failed"
-        elif [ "$INV_P" = "$INV_Y" ]; then ok "Inverse: Packed == Yul+VECOP"
-        else fail "Inverse: Packed != Yul+VECOP"; fi
-    fi
+        INV_P=$(ntt_call "$PACKED" nttInverse "$POLY_ARGS")
+        INV_Y=$(ntt_call "$YUL"    nttInvYul  "$B_Y")
+        if python3 "$XCHK" eq "$INV_P" "$INV_Y"; then ok "Inverse: Packed == pure Yul"
+        else fail "Inverse: Packed != pure Yul"; fi
+    else fail "Forward: Packed != pure Yul"; fi
 else info "Yul not deployed — skip"; fi
 
 echo ""
