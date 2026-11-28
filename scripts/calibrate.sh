@@ -82,10 +82,20 @@ if [ "$HAS_AVX2" = 1 ]; then
     CGO_ENABLED=1 go test -run='^$' -bench='BenchmarkVecopRun' -benchtime=500ms -count=3 -cpu=1 \
         -tags "$VECOP_GO_TAGS" ./core/vm/ 2>&1 | tee "$TMPDIR/run_avx2.txt" | grep -c "ns/op" \
         | xargs -I{} echo "    {} AVX2 samples"
-    for f in vecop_avx2.c vecop_avx2.h contracts_vecop_ckernel.go; do
-        mv "$VMDIR/$f" "$TMPDIR/parked_$f"
-    done
+    mv "$VMDIR/contracts_vecop_ckernel.go" "$TMPDIR/parked_contracts_vecop_ckernel.go"
     rm -f "$VMDIR/contracts_vecop_diff_test.go"
+    # The C files can only leave core/vm if no other Go file there uses cgo:
+    # the VECOP opcode (instructions_vecop.go) includes vecop_avx2.h. With the
+    # C files left in place the precompile still runs its Go kernel, since
+    # contracts_vecop_run.go is selected by the tags without vecop_avx2.
+    CGO_USERS=$(grep -l '^import "C"' "$VMDIR"/*.go 2>/dev/null | xargs -r -n1 basename | tr '\n' ' ')
+    if [ -z "$CGO_USERS" ]; then
+        for f in vecop_avx2.c vecop_avx2.h; do
+            mv "$VMDIR/$f" "$TMPDIR/parked_$f"
+        done
+    else
+        info "cgo still used by: $CGO_USERS(C kernel kept, precompile on its Go kernel)"
+    fi
 fi
 CGO_ENABLED=1 go test -count=1 -run='TestVecOp' -tags "$PURE_TAGS" ./core/vm/ | tail -1
 CGO_ENABLED=1 go test -run='^$' -bench='BenchmarkVecopRun' -benchtime=500ms -count=3 -cpu=1 \

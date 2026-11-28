@@ -57,10 +57,10 @@ def vecop_op(inp):
 
 
 def vecop_lookup(op, N):
-    logN = N.bit_length() - 1
+    logN = (N - 1).bit_length()
     if logN <= 10:
         return GAS_TABLE[op][logN]
-    return GAS_TABLE[op][10] * (N >> 10)
+    return GAS_TABLE[op][10] * ((N + 1023) >> 10)
 
 
 def vecop_required_gas(inp):

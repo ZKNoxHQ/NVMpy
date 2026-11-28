@@ -1,5 +1,25 @@
 # VERSION.md — changelog
 
+## [0.2.1] — 2026-11-28 — `make calibrate` avec l'opcode VECOP installé
+
+### Corrigé
+- `calibrate.sh` : la passe pur Go retirait `vecop_avx2.c/.h` de core/vm alors
+  que `instructions_vecop.go` (opcode, cgo sans tag) les inclut, d'où « fatal
+  error: vecop_avx2.h: No such file or directory ». Les fichiers C ne sont plus
+  retirés que si aucun autre fichier Go de core/vm n'utilise cgo ; sinon ils
+  restent et le precompile tourne sur son noyau Go (`contracts_vecop_run.go`,
+  choisi par les tags sans `vecop_avx2`).
+- `VecopLookupGas` : un N quelconque (chemin opcode, que le precompile refuse)
+  est facturé comme la puissance de deux supérieure jusqu'à 1024, puis le
+  multiple de 1024 supérieur. Avant, `TrailingZeros` facturait N = 600 comme
+  N = 8. Test ajouté dans `contracts_vecop_spec_test.go`, miroir Python aligné.
+
+### Noté
+- Ancre mesurée sur le ThinkPad : ecrecover 22 079 ns, 1 gas = 7,36 ns, contre
+  64 318 ns (21,44 ns) dans l'en-tête de l'ancienne table, qui venait
+  vraisemblablement d'un build sans libsecp256k1. La table régénérée sera donc
+  environ trois fois au-dessus de la table provisoire à temps de `Run` égal.
+
 ## [0.2.0] — 2026-11-27 — corrections du precompile VECOP et des vérifieurs Falcon
 
 ### Corrigé

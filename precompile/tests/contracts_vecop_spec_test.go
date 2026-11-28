@@ -200,5 +200,11 @@ func TestVecOpGasTableShape(t *testing.T) {
 			}
 			prev = g
 		}
+		// any other N (opcode path): next power of two up to 1024, then next multiple of 1024
+		for _, c := range [][2]int{{3, 4}, {600, 1024}, {1025, 2048}, {1500, 2048}, {5000, 5120}} {
+			if got, want := VecopLookupGas(op, c[0]), VecopLookupGas(op, c[1]); got != want {
+				t.Fatalf("op=%d N=%d: gas %d, want %d (as N=%d)", op, c[0], got, want, c[1])
+			}
+		}
 	}
 }
