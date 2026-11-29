@@ -31,7 +31,7 @@ echo "$VECOP_GO_TAGS" | grep -q vecop_avx2 && HAS_AVX2=1
 
 # C files are parked here during the pure Go run
 restore_c() {
-    for f in vecop_avx2.c vecop_avx2.h contracts_vecop_ckernel.go; do
+    for f in vecop_avx2.c vecop_avx2.h contracts_vecop_ckernel.go contracts_vecop_diff_test.go; do
         [ -f "$TMPDIR/parked_$f" ] && mv "$TMPDIR/parked_$f" "$VMDIR/$f"
     done
     return 0
@@ -83,18 +83,33 @@ ok "Reference: 1 gas = $(python3 -c "print(f'{float(${EC_NS})/3000:.2f}')") ns"
 # ── Step 3: tests, then Run benchmarks on both builds ─────────────
 echo ""
 echo -e "${B}── Step 3 : VECOP tests and Run benchmarks ──${NC}"
+# go test output goes to a log; on failure its tail is shown (set -e alone would
+# stop the script without a word)
+run_go() {  # run_go LOG TAGS ARGS...
+    local log=$1 tags=$2; shift 2
+    CGO_ENABLED=1 go test "$@" -tags "$tags" ./core/vm/ > "$log" 2>&1 \
+        || { tail -30 "$log"; die "go test $* failed (tags: $tags)"; }
+}
+samples() {  # samples LOG LABEL
+    local n
+    n=$(grep -c "ns/op" "$1" || true)
+    [ "$n" -gt 0 ] || { tail -30 "$1"; die "no $2 benchmark sample"; }
+    echo "    $n $2 samples"
+}
 if [ "$HAS_AVX2" = 1 ]; then
-    CGO_ENABLED=1 go test -count=1 -run='TestVecOp' -tags "$VECOP_GO_TAGS" ./core/vm/ | tail -1
-    CGO_ENABLED=1 go test -run='^$' -bench='BenchmarkVecopRun' -benchtime=500ms -count=3 -cpu=1 \
-        -tags "$VECOP_GO_TAGS" ./core/vm/ 2>&1 | tee "$TMPDIR/run_avx2.txt" | grep -c "ns/op" \
-        | xargs -I{} echo "    {} AVX2 samples"
+    run_go "$TMPDIR/test_avx2.txt" "$VECOP_GO_TAGS" -count=1 -run='TestVecOp'
+    tail -1 "$TMPDIR/test_avx2.txt"
+    run_go "$TMPDIR/run_avx2.txt" "$VECOP_GO_TAGS" -run='^$' -bench='BenchmarkVecopRun' -benchtime=500ms -count=3 -cpu=1
+    samples "$TMPDIR/run_avx2.txt" AVX2
     mv "$VMDIR/contracts_vecop_ckernel.go" "$TMPDIR/parked_contracts_vecop_ckernel.go"
-    rm -f "$VMDIR/contracts_vecop_diff_test.go"
-    # The C files can only leave core/vm if no other Go file there uses cgo:
-    # the VECOP opcode (instructions_vecop.go) includes vecop_avx2.h. With the
-    # C files left in place the precompile still runs its Go kernel, since
-    # contracts_vecop_run.go is selected by the tags without vecop_avx2.
-    CGO_USERS=$(grep -l '^import "C"' "$VMDIR"/*.go 2>/dev/null | xargs -r -n1 basename | tr '\n' ' ')
+    [ -f "$VMDIR/contracts_vecop_diff_test.go" ] \
+        && mv "$VMDIR/contracts_vecop_diff_test.go" "$TMPDIR/parked_contracts_vecop_diff_test.go"
+    # The C files can only leave core/vm if no other Go file there uses cgo
+    # (the VECOP opcode did up to v0.2.1). With the C files left in place the
+    # precompile still runs its Go kernel, since contracts_vecop_run.go is
+    # selected by the tags without vecop_avx2. No match is the normal case
+    # since v0.3.0: grep then exits with 1, hence the || true.
+    CGO_USERS=$(grep -l '^import "C"' "$VMDIR"/*.go 2>/dev/null | xargs -r -n1 basename | tr '\n' ' ' || true)
     if [ -z "$CGO_USERS" ]; then
         for f in vecop_avx2.c vecop_avx2.h; do
             mv "$VMDIR/$f" "$TMPDIR/parked_$f"
@@ -103,10 +118,10 @@ if [ "$HAS_AVX2" = 1 ]; then
         info "cgo still used by: $CGO_USERS(C kernel kept, precompile on its Go kernel)"
     fi
 fi
-CGO_ENABLED=1 go test -count=1 -run='TestVecOp' -tags "$PURE_TAGS" ./core/vm/ | tail -1
-CGO_ENABLED=1 go test -run='^$' -bench='BenchmarkVecopRun' -benchtime=500ms -count=3 -cpu=1 \
-    -tags "$PURE_TAGS" ./core/vm/ 2>&1 | tee "$TMPDIR/run_go.txt" | grep -c "ns/op" \
-    | xargs -I{} echo "    {} pure Go samples"
+run_go "$TMPDIR/test_go.txt" "$PURE_TAGS" -count=1 -run='TestVecOp'
+tail -1 "$TMPDIR/test_go.txt"
+run_go "$TMPDIR/run_go.txt" "$PURE_TAGS" -run='^$' -bench='BenchmarkVecopRun' -benchtime=500ms -count=3 -cpu=1
+samples "$TMPDIR/run_go.txt" "pure Go"
 restore_c
 ok "Run benchmarks complete"
 

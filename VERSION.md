@@ -1,5 +1,24 @@
 # VERSION.md — changelog
 
+## [0.4.3] — 2026-11-28 — `make calibrate` réparé
+
+### Corrigé
+- `scripts/calibrate.sh` s'arrêtait sans message après les mesures AVX2
+  (« 297 AVX2 samples » puis `make: *** [Makefile:209: calibrate] Error 1`) :
+  depuis la v0.3.0 plus aucun fichier Go de core/vm n'importe "C" une fois
+  `contracts_vecop_ckernel.go` mis de côté, le `grep -l` qui les cherche rendait
+  1 et, avec `set -euo pipefail`, l'affectation arrêtait le script. Le cas sans
+  correspondance est maintenant le cas normal (`|| true`).
+- Les `go test` de l'étape 3 écrivent dans un journal ; en cas d'échec, la fin
+  du journal et la commande en cause sont affichées. Un nombre nul
+  d'échantillons de benchmark est une erreur explicite.
+- `contracts_vecop_diff_test.go` est mis de côté pendant la mesure en Go pur
+  puis remis en place (il était supprimé).
+
+Vérifié avec un faux `go` : l'ancien script s'arrête au même endroit que sur le
+ThinkPad, le nouveau va jusqu'à la table, les fichiers C sont absents pendant
+la mesure en Go pur et remis ensuite, un test en échec est signalé.
+
 ## [0.4.2] — 2026-11-28 — pqverifiers : prérequis vérifiés
 
 ### Corrigé
