@@ -189,19 +189,19 @@ NVMPY_GAS[op][k] = ceil(3000 * max(t_C(op, 2^k) / t_ecrecover_C, t_Go(op, 2^k) /
 Entries are non-decreasing in `N`.
 
 <!-- gas-table:begin -->
-Values of 2026-11-28 (`make calibrate`, `precompile/vecop_gas_table.go`), anchored on ecrecover with libsecp256k1 only (21,782 ns = 3000 gas on an i7-1370P), before the per-build anchoring above; `make calibrate` rewrites this block:
+Values of 2026-11-30 (`make calibrate` on 13th Gen Intel(R) Core(TM) i7-1370P, `precompile/vecop_gas_table.go`); ecrecover = 3000 gas, measured at 22,065 ns with libsecp256k1, 113,525 ns with the pure Go secp256k1:
 
 | Op | N=1 | N=2 | N=4 | N=8 | N=16 | N=32 | N=64 | N=128 | N=256 | N=512 | N=1024 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| ADD | 10 | 11 | 11 | 12 | 13 | 17 | 28 | 50 | 95 | 181 | 355 |
-| SUB | 10 | 11 | 12 | 12 | 13 | 18 | 29 | 52 | 102 | 191 | 373 |
-| MUL | 10 | 11 | 11 | 13 | 15 | 19 | 28 | 51 | 95 | 183 | 357 |
-| DOT | 11 | 12 | 13 | 15 | 17 | 21 | 34 | 62 | 118 | 231 | 455 |
-| PERMUTE | 11 | 11 | 12 | 12 | 14 | 23 | 40 | 73 | 138 | 268 | 528 |
-| WHERE | 10 | 10 | 11 | 12 | 14 | 19 | 31 | 57 | 110 | 236 | 432 |
-| REPEAT | 11 | 11 | 11 | 12 | 14 | 18 | 30 | 54 | 103 | 197 | 386 |
-| RESHAPE | 10 | 12 | 12 | 12 | 14 | 20 | 34 | 61 | 119 | 229 | 449 |
-| STACK | 11 | 12 | 12 | 13 | 16 | 26 | 44 | 81 | 157 | 306 | 606 |
+| ADD | 11 | 11 | 12 | 12 | 13 | 15 | 25 | 38 | 58 | 130 | 218 |
+| SUB | 13 | 13 | 13 | 13 | 14 | 16 | 23 | 34 | 57 | 104 | 198 |
+| MUL | 10 | 11 | 12 | 14 | 15 | 19 | 28 | 46 | 81 | 147 | 285 |
+| DOT | 12 | 13 | 14 | 16 | 18 | 22 | 30 | 46 | 80 | 148 | 295 |
+| PERMUTE | 11 | 12 | 12 | 12 | 15 | 19 | 27 | 45 | 77 | 146 | 282 |
+| WHERE | 10 | 10 | 11 | 12 | 15 | 20 | 29 | 49 | 79 | 146 | 289 |
+| REPEAT | 11 | 12 | 12 | 13 | 14 | 16 | 26 | 36 | 63 | 115 | 212 |
+| RESHAPE | 10 | 11 | 11 | 12 | 14 | 17 | 26 | 42 | 77 | 136 | 252 |
+| STACK | 11 | 12 | 13 | 14 | 16 | 22 | 33 | 54 | 95 | 182 | 336 |
 <!-- gas-table:end -->
 
 Earlier tables: the first one timed the AVX2 kernel alone (86 gas for MUL at N=512) and left out decoding, gather and encoding, which dominate the cost of a call; the v0.2.0 table timed the complete execution of the per-lane implementation of that version (ADD at N=512: 679); up to 2026-11-28 the slower of the two implementations was converted with the libsecp256k1 ecrecover alone, which priced the pure Go kernel against C code. Since v0.3.0 the reference implementation validates the header, then decodes, gathers, computes and encodes in one pass over the big-endian input, which divides the cost of a call by 1.7 to 5 depending on the operation, without any change to this specification.
