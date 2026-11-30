@@ -44,15 +44,18 @@ Gas : harnais py-evm de `tools/gasbench` (Prague, VECOP au gas de
 l'appel externe comme les benchs forge des dépôts amont. La table du dépôt fait foi : une
 table recalibrée (`make calibrate`) change les chiffres NVMpy sans autre action.
 
-## Résultats (table provisoire v0.3.0, KAT NIST 0 et moyenne des KAT 0 à 9)
+## Résultats (KAT NIST 0 et moyenne des KAT 0 à 9)
+
+Table de gas calibrée le 2026-11-28 (`make calibrate`, i7-1370P du ThinkPad P14s Gen 4 de
+référence, ecrecover 21 782 ns = 3000 gas), mesures de `run.sh` sur cette machine.
 
 | Schéma | Amont KAT0 | NVMpy KAT0 | Écart | Amont moy. | NVMpy moy. | Appels VECOP | Gas table VECOP |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Falcon-512 | 646 615 | 542 519 | −16,1 % | 667 519 | 563 454 | 95 | 17 466 |
-| Falcon-1024 | 1 185 671 | 943 202 | −20,4 % | 1 209 696 | 967 260 | 109 | 37 272 |
-| ML-DSA-44 | 997 652 | 572 654 | −42,6 % | 1 050 376 | 623 284 | 149 | 39 446 |
-| ML-DSA-65 | 1 208 141 | 628 829 | −48,0 % | 1 259 640 | 679 282 | 127 | 73 896 |
-| ML-DSA-87 | 1 652 850 | 770 590 | −53,4 % | 1 703 028 | 820 649 | 139 | 77 512 |
+| Falcon-512 | 646 615 | 542 062 | −16,2 % | 667 519 | 562 997 | 95 | 17 009 |
+| Falcon-1024 | 1 185 671 | 942 377 | −20,5 % | 1 209 696 | 966 435 | 109 | 36 447 |
+| ML-DSA-44 | 997 652 | 571 653 | −42,7 % | 1 050 376 | 622 283 | 149 | 38 445 |
+| ML-DSA-65 | 1 208 141 | 626 568 | −48,1 % | 1 259 640 | 677 021 | 127 | 71 635 |
+| ML-DSA-87 | 1 652 850 | 768 159 | −53,5 % | 1 703 028 | 818 218 | 139 | 75 081 |
 
 Opcode 0x4c (estimation) : les vérifieurs sont en Solidity, où `verbatim` n'existe pas ; la
 variante opcode est estimée par le coût d'appel mesuré sur le Keccak bitsliced ci-dessous,
@@ -61,19 +64,19 @@ table est la même.
 
 | Schéma | NVMpy opcode (estim.) | Écart vs amont |
 |---|---:|---:|
-| Falcon-512 | 531 499 | −17,8 % |
-| Falcon-1024 | 930 558 | −21,5 % |
-| ML-DSA-44 | 555 370 | −44,3 % |
-| ML-DSA-65 | 614 097 | −49,2 % |
-| ML-DSA-87 | 754 466 | −54,4 % |
+| Falcon-512 | 531 042 | −17,9 % |
+| Falcon-1024 | 929 733 | −21,6 % |
+| ML-DSA-44 | 554 369 | −44,4 % |
+| ML-DSA-65 | 611 836 | −49,4 % |
+| ML-DSA-87 | 752 035 | −54,5 % |
 
 Ce qui porte le gain :
 - Falcon : la chaîne s1 = INTT(NTT(s2) ∘ h), dépaquetage de la clé compacte (constante CRT
-  0x25510001) et conversion de sortie au format falcon8 compris, passe de 157 829 à 53 563
+  0x25510001) et conversion de sortie au format falcon8 compris, passe de 157 829 à 53 106
   gas (Falcon-512).
 - ML-DSA : NTT par lots entrelacés (lane = c·m + p), produit matrice-vecteur et c·t1 en
   MUL/ADD vectoriels, puis UseHint et w1Encode : core2 de ML-DSA-44 passe de 529 597 à
-  102 930 gas (les trois NTT VECOP : 57 870). UseHint + w1Encode amont (`useHintPacked`,
+  101 929 gas (les trois NTT VECOP : 56 999). UseHint + w1Encode amont (`useHintPacked`,
   SWAR 4 coefficients par mot) coûtait 45 765 gas sans indice et 77 355 avec un indice sur un
   quart des coefficients (`bench/probe_parts.py`) ; sa version VECOP remplace aussi la
   conversion vers le format packé.
@@ -93,11 +96,11 @@ helper) :
 
 | Schéma | Gas Keccak | Appels | Part amont | Part NVMpy |
 |---|---:|---:|---:|---:|
-| Falcon-512 | 359 703 | 9 | 55,6 % | 66,3 % |
-| Falcon-1024 | 679 439 | 17 | 57,3 % | 72,0 % |
-| ML-DSA-44 | 375 830 | 3 | 37,7 % | 65,6 % |
-| ML-DSA-65 | 375 833 | 3 | 31,1 % | 59,8 % |
-| ML-DSA-87 | 458 585 | 3 | 27,7 % | 59,5 % |
+| Falcon-512 | 359 703 | 9 | 55,6 % | 66,4 % |
+| Falcon-1024 | 679 439 | 17 | 57,3 % | 72,1 % |
+| ML-DSA-44 | 375 830 | 3 | 37,7 % | 65,7 % |
+| ML-DSA-65 | 375 833 | 3 | 31,1 % | 60,0 % |
+| ML-DSA-87 | 458 585 | 3 | 27,7 % | 59,7 % |
 
 Après la NTT, SHAKE est le premier poste. VECOP n'a pas d'opération bit à bit : la seule
 écriture possible de Keccak-f est bitslicée, un bit d'état par lane u32, XOR = ADD et AND = MUL
@@ -108,14 +111,14 @@ permutation (objet Yul, precompile et opcode), vérifiée contre une Keccak-f de
 | Keccak-f[1600], une permutation | Gas | vs helper |
 |---|---:|---:|
 | Helper EVM amont `f1600_170` (STATICCALL compris) | 44 007 | 1 |
-| VECOP precompile, 24 tours | 240 301 | 5,5× |
-| VECOP opcode, 24 tours | 212 437 | 4,8× |
-| Borne basse VECOP, table seule (PERMUTE + MUL + 2 ADD à N = 2048 par tour) | 82 896 | 1,9× |
+| VECOP precompile, 24 tours | 232 453 | 5,3× |
+| VECOP opcode, 24 tours | 204 589 | 4,6× |
+| Borne basse VECOP, table seule (PERMUTE + MUL + 2 ADD à N = 2048 par tour) | 76 560 | 1,7× |
 
 Conversion d'état en plus pour la version VECOP : 26 704 (étalement), 28 485 (regroupement),
 12 618 (mémoire et table de PERMUTE). Un tour coûte au minimum un PERMUTE, un MUL et deux ADD
-sur 1600 lanes, soit N = 2048 et 3 454 gas de table : même sans surcoût d'appel ni conversion,
-la permutation VECOP coûte 1,9 fois le helper EVM. SHAKE n'est donc pas accéléré par VECOP
+sur 1600 lanes, soit N = 2048 et 3 190 gas de table : même sans surcoût d'appel ni conversion,
+la permutation VECOP coûte 1,7 fois le helper EVM. SHAKE n'est donc pas accéléré par VECOP
 avec la spécification et la table actuelles.
 
 ## Contenu

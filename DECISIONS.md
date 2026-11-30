@@ -227,3 +227,37 @@ variante 44 (1 596 sous EIP-170), 20 933 (65), 20 627 (87). c et M dépendent de
 γ2 : un autre jeu de paramètres demande une nouvelle recherche
 (`gen/vusehint.py` vérifie la condition). SHAKE représente maintenant 59 à 72 %
 du gas des vérifieurs NVMpy.
+
+## ADR-011 — Gas : chaque build contre l'ecrecover du même build
+
+**Statut** : accepté (v0.4.5) ; amende l'ADR-003 : la conversion du temps
+en gas se fait par paire de builds (le build le plus lent était converti avec
+un seul ecrecover).
+
+**Contexte**
+La table prenait le temps du build VECOP le plus lent (en pratique le noyau Go
+pur) et le convertissait avec l'ecrecover du build cgo, c'est-à-dire
+libsecp256k1 en C. Le rapport mettait du Go face à du C optimisé : il chargeait
+VECOP de l'écart de performance entre Go et C, qui ne tient pas à l'opération.
+
+**Décision**
+Chaque implémentation de référence est mesurée contre ecrecover dans le même
+build, à niveau d'optimisation égal :
+- build cgo : noyau C/AVX2 contre ecrecover sur libsecp256k1 ;
+- build sans cgo (`CGO_ENABLED=0`) : noyau Go pur contre ecrecover sur le
+  secp256k1 Go pur de geth (decred).
+
+`gas = ceil(3000 * max(t_C / t_ecrecover_C, t_Go / t_ecrecover_Go))`, toujours au
+pire cas d'entrée et croissant en N. Sans AVX2, seule la paire Go compte.
+`make calibrate` affiche pour chaque entrée le build qui la fixe et réécrit la
+table de l'EIP entre les marqueurs `gas-table`.
+
+**Conséquences**
+Le maximum garde la protection d'origine : aucune des deux implémentations ne
+peut être plus lente, rapportée à son ecrecover, que ce que le gas facture. La
+mesure en Go pur se fait sans cgo, ce qui demande que rien dans core/vm
+n'importe "C" (vrai depuis la v0.3.0, vérifié par le script). Un nœud qui
+ferait tourner le noyau Go avec un ecrecover en C (ARM sans noyau SIMD, par
+exemple) a un rapport moins favorable que celui facturé : la réponse prévue est
+un noyau natif pour cette architecture plutôt qu'une table alignée sur le cas le
+moins optimisé.

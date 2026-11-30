@@ -4,10 +4,14 @@
 #                ecrecover, generate precompile/vecop_gas_table.go
 # Usage: ./calibrate.sh [GETH_DIR]
 #
-# Gas of (op, N) = ceil(t * 3000 / t_ecrecover) where t is the median time of
-# BenchmarkVecopRun (worst-case input, see contracts_vecop_run_bench_test.go)
-# on the SLOWER of the two builds: pure Go, and C/AVX2 when available.
-# The time covers the whole Run (checks, decode, gather, kernel, encode).
+# Each build is measured against the ecrecover of the same build (ADR-011):
+#   C       cgo, VECOP C/AVX2 kernel     vs ecrecover on libsecp256k1 (C)
+#   pure Go CGO_ENABLED=0, VECOP Go kernel vs ecrecover on geth's pure Go
+#           secp256k1 (decred)
+# gas(op, N) = ceil(3000 * max(t_C / t_ecrecover_C, t_Go / t_ecrecover_Go)),
+# t = median time of BenchmarkVecopRun (worst-case input, complete Run: checks,
+# decode, gather, kernel, encode). Without AVX2 only the pure Go pair is used.
+# The table also goes into eips/eip-nvmpy.md between the gas-table markers.
 # =============================================================================
 set -euo pipefail
 
@@ -21,7 +25,7 @@ trap 'restore_c; rm -rf "$TMPDIR"' EXIT
 B='\033[1m'; G='\033[0;32m'; C='\033[0;36m'; NC='\033[0m'
 ok()   { echo -e "  ${G}PASS${NC}  $*"; }
 info() { echo -e "  ${C}  ..${NC}  $*"; }
-die()  { echo -e "\033[0;31m ERR\033[0m  $*"; exit 1; }
+die()  { echo -e "\033[0;31m ERR\033[0m  $*" >&2; exit 1; }
 
 [ -f "$VMDIR/evm.go" ] || die "Not a geth tree: $GETH_DIR"
 
@@ -70,69 +74,71 @@ ok "Files copied (AVX2: $HAS_AVX2)"
 
 cd "$GETH_DIR"
 
-# ── Step 2: ecrecover reference ───────────────────────────────────
-echo ""
-echo -e "${B}── Step 2 : ecrecover benchmark ──${NC}"
-CGO_ENABLED=1 go test -run='^$' \
-    -bench='BenchmarkPrecompiledEcrecover' -benchtime=1s -count=3 -cpu=1 \
-    -tags "$VECOP_GO_TAGS" ./core/vm/ 2>&1 | tee "$TMPDIR/ec.txt" | grep "Benchmark"
-EC_NS=$(grep "BenchmarkPrecompiled" "$TMPDIR/ec.txt" | awk '{print $3}' | sort -n | awk 'NR==2{print}')
-[ -z "$EC_NS" ] && die "ecrecover benchmark failed"
-ok "Reference: 1 gas = $(python3 -c "print(f'{float(${EC_NS})/3000:.2f}')") ns"
-
-# ── Step 3: tests, then Run benchmarks on both builds ─────────────
-echo ""
-echo -e "${B}── Step 3 : VECOP tests and Run benchmarks ──${NC}"
 # go test output goes to a log; on failure its tail is shown (set -e alone would
 # stop the script without a word)
-run_go() {  # run_go LOG TAGS ARGS...
-    local log=$1 tags=$2; shift 2
-    CGO_ENABLED=1 go test "$@" -tags "$tags" ./core/vm/ > "$log" 2>&1 \
-        || { tail -30 "$log"; die "go test $* failed (tags: $tags)"; }
+run_go() {  # run_go LOG CGO TAGS ARGS...
+    local log=$1 cgo=$2 tags=$3; shift 3
+    CGO_ENABLED=$cgo go test "$@" -tags "$tags" ./core/vm/ > "$log" 2>&1 \
+        || { tail -30 "$log" >&2; die "go test $* failed (CGO_ENABLED=$cgo, tags: $tags)"; }
 }
 samples() {  # samples LOG LABEL
     local n
     n=$(grep -c "ns/op" "$1" || true)
-    [ "$n" -gt 0 ] || { tail -30 "$1"; die "no $2 benchmark sample"; }
+    [ "$n" -gt 0 ] || { tail -30 "$1" >&2; die "no $2 benchmark sample"; }
     echo "    $n $2 samples"
 }
+ecrecover() {  # ecrecover LOG CGO TAGS -> median ns/op of 3 runs on stdout
+    run_go "$1" "$2" "$3" -run='^$' -bench='BenchmarkPrecompiledEcrecover' -benchtime=1s -count=3 -cpu=1
+    grep "BenchmarkPrecompiled" "$1" | sed 's/^/    /' >&2
+    grep "BenchmarkPrecompiled" "$1" | awk '{print $3}' | sort -n | awk 'NR==2{print}'
+}
+
+# ── Step 2: C build (cgo): ecrecover on libsecp256k1, VECOP C/AVX2 kernel ──
+echo ""
+echo -e "${B}── Step 2 : C build (cgo) ──${NC}"
+EC_C=""
 if [ "$HAS_AVX2" = 1 ]; then
-    run_go "$TMPDIR/test_avx2.txt" "$VECOP_GO_TAGS" -count=1 -run='TestVecOp'
+    EC_C=$(ecrecover "$TMPDIR/ec_c.txt" 1 "$VECOP_GO_TAGS")
+    [ -n "$EC_C" ] || die "ecrecover benchmark (libsecp256k1) failed"
+    ok "ecrecover, libsecp256k1: $EC_C ns"
+    run_go "$TMPDIR/test_avx2.txt" 1 "$VECOP_GO_TAGS" -count=1 -run='TestVecOp'
     tail -1 "$TMPDIR/test_avx2.txt"
-    run_go "$TMPDIR/run_avx2.txt" "$VECOP_GO_TAGS" -run='^$' -bench='BenchmarkVecopRun' -benchtime=500ms -count=3 -cpu=1
-    samples "$TMPDIR/run_avx2.txt" AVX2
-    mv "$VMDIR/contracts_vecop_ckernel.go" "$TMPDIR/parked_contracts_vecop_ckernel.go"
-    [ -f "$VMDIR/contracts_vecop_diff_test.go" ] \
-        && mv "$VMDIR/contracts_vecop_diff_test.go" "$TMPDIR/parked_contracts_vecop_diff_test.go"
-    # The C files can only leave core/vm if no other Go file there uses cgo
-    # (the VECOP opcode did up to v0.2.1). With the C files left in place the
-    # precompile still runs its Go kernel, since contracts_vecop_run.go is
-    # selected by the tags without vecop_avx2. No match is the normal case
-    # since v0.3.0: grep then exits with 1, hence the || true.
-    CGO_USERS=$(grep -l '^import "C"' "$VMDIR"/*.go 2>/dev/null | xargs -r -n1 basename | tr '\n' ' ' || true)
-    if [ -z "$CGO_USERS" ]; then
-        for f in vecop_avx2.c vecop_avx2.h; do
-            mv "$VMDIR/$f" "$TMPDIR/parked_$f"
-        done
-    else
-        info "cgo still used by: $CGO_USERS(C kernel kept, precompile on its Go kernel)"
-    fi
+    run_go "$TMPDIR/run_avx2.txt" 1 "$VECOP_GO_TAGS" -run='^$' -bench='BenchmarkVecopRun' -benchtime=500ms -count=3 -cpu=1
+    samples "$TMPDIR/run_avx2.txt" "C/AVX2"
+else
+    info "no AVX2: the pure Go pair alone sets the table"
 fi
-run_go "$TMPDIR/test_go.txt" "$PURE_TAGS" -count=1 -run='TestVecOp'
+
+# ── Step 3: pure Go build (CGO_ENABLED=0): ecrecover on decred, Go kernel ──
+echo ""
+echo -e "${B}── Step 3 : pure Go build (CGO_ENABLED=0) ──${NC}"
+# Without cgo no Go file of core/vm may import "C" and no C file may stay there.
+[ -f "$VMDIR/contracts_vecop_ckernel.go" ] \
+    && mv "$VMDIR/contracts_vecop_ckernel.go" "$TMPDIR/parked_contracts_vecop_ckernel.go"
+[ -f "$VMDIR/contracts_vecop_diff_test.go" ] \
+    && mv "$VMDIR/contracts_vecop_diff_test.go" "$TMPDIR/parked_contracts_vecop_diff_test.go"
+CGO_USERS=$(grep -l '^import "C"' "$VMDIR"/*.go 2>/dev/null | xargs -r -n1 basename | tr '\n' ' ' || true)
+[ -z "$CGO_USERS" ] || die "cgo still used in core/vm by: $CGO_USERS(no pure Go build possible)"
+for f in vecop_avx2.c vecop_avx2.h; do
+    [ -f "$VMDIR/$f" ] && mv "$VMDIR/$f" "$TMPDIR/parked_$f"
+done
+EC_GO=$(ecrecover "$TMPDIR/ec_go.txt" 0 "$PURE_TAGS")
+[ -n "$EC_GO" ] || die "ecrecover benchmark (pure Go) failed"
+ok "ecrecover, pure Go secp256k1: $EC_GO ns"
+run_go "$TMPDIR/test_go.txt" 0 "$PURE_TAGS" -count=1 -run='TestVecOp'
 tail -1 "$TMPDIR/test_go.txt"
-run_go "$TMPDIR/run_go.txt" "$PURE_TAGS" -run='^$' -bench='BenchmarkVecopRun' -benchtime=500ms -count=3 -cpu=1
+run_go "$TMPDIR/run_go.txt" 0 "$PURE_TAGS" -run='^$' -bench='BenchmarkVecopRun' -benchtime=500ms -count=3 -cpu=1
 samples "$TMPDIR/run_go.txt" "pure Go"
 restore_c
 ok "Run benchmarks complete"
 
-# ── Step 4: Generate vecop_gas_table.go ───────────────────────────
+# ── Step 4: Generate vecop_gas_table.go (and the EIP table) ──────────────
 echo ""
 echo -e "${B}── Step 4 : Generate vecop_gas_table.go ──${NC}"
-python3 - "$EC_NS" "$TMPDIR" "$SCRIPT_DIR/precompile/vecop_gas_table.go" << 'PYEOF'
-import re, sys, os, statistics
+python3 - "${EC_C:-0}" "$EC_GO" "$TMPDIR" "$SCRIPT_DIR/precompile/vecop_gas_table.go" "$SCRIPT_DIR/eips/eip-nvmpy.md" << 'PYEOF'
+import re, sys, os, statistics, datetime
 from math import ceil
-ec_ns, tmp, out = float(sys.argv[1]), sys.argv[2], sys.argv[3]
-gas_per_ns = 3000.0 / ec_ns
+ec_c, ec_go, tmp, out, eip = float(sys.argv[1]), float(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5]
 names = ["ADD", "SUB", "MUL", "DOT", "PERMUTE", "WHERE", "REPEAT", "RESHAPE", "STACK"]
 
 def load(path):
@@ -145,32 +151,41 @@ def load(path):
             d.setdefault((m.group(1), int(m.group(2))), []).append(float(m.group(3)))
     return {k: statistics.median(v) for k, v in d.items()}
 
-go, avx = load(f"{tmp}/run_go.txt"), load(f"{tmp}/run_avx2.txt")
-table = {}
+go, cc = load(f"{tmp}/run_go.txt"), load(f"{tmp}/run_avx2.txt")
+table, src = {}, {}
 for op in names:
-    row = []
+    row, who = [], []
     for k in range(11):
         N = 1 << k
-        t = max(go.get((op, N), 0.0), avx.get((op, N), 0.0))
-        if t == 0.0:
+        if (op, N) not in go or (cc and (op, N) not in cc):
             sys.exit(f"missing benchmark {op} N={N}")
-        row.append(max(1, ceil(t * gas_per_ns)))
+        g = 3000.0 * go[(op, N)] / ec_go
+        c = 3000.0 * cc[(op, N)] / ec_c if cc else 0.0
+        row.append(max(1, ceil(max(g, c))))
+        who.append("C" if c > g else "G")
     for k in range(1, 11):          # non-decreasing in N
         row[k] = max(row[k], row[k - 1])
-    table[op] = row
+    table[op], src[op] = row, who
 
-print(f"\n  ecrecover={ec_ns:.0f} ns  1 gas={1/gas_per_ns:.2f} ns  builds: Go{' + AVX2' if avx else ''}")
+anchor = (f"ecrecover libsecp256k1 {ec_c:.0f} ns, pure Go {ec_go:.0f} ns" if cc
+          else f"ecrecover pure Go {ec_go:.0f} ns (no AVX2 build)")
+print(f"\n  {anchor} = 3000 gas each")
 print("  " + f"{'Op':<9}" + "".join(f"{'N='+str(1<<k):>8}" for k in range(11)))
 for op in names:
     print("  " + f"{op:<9}" + "".join(f"{g:>8}" for g in table[op]))
+if cc:
+    print("  build that sets the entry (C = C/AVX2 vs libsecp256k1, G = pure Go vs pure Go):")
+    for op in names:
+        print("  " + f"{op:<9}" + "".join(f"{w:>8}" for w in src[op]))
 
 rows = "\n".join("\t{%s}, // %s" % (", ".join(map(str, table[op])), op) for op in names)
 open(out, "w").write(f"""// vecop_gas_table.go -- gas of one VECOP call (complete Run), N = 2^0 .. 2^10
 //
 // AUTO-GENERATED by `make calibrate` (scripts/calibrate.sh). Do not edit manually.
 // Columns: N = 1, 2, 4, ..., 1024. Above 1024, VecopLookupGas extrapolates linearly.
-// BenchmarkVecopRun worst case, max of pure Go{' and C/AVX2' if avx else ''} builds.
-// ecrecover: {ec_ns:.0f} ns = 3000 gas | 1 gas = {1/gas_per_ns:.2f} ns
+// Each build against the ecrecover of the same build (BenchmarkVecopRun worst case):
+//   gas = ceil(3000 * max(t_C / t_ecrecover_C, t_Go / t_ecrecover_Go))
+// {anchor}
 
 package vm
 
@@ -178,6 +193,23 @@ var vecopGasPerOp = [9][11]uint64{{
 {rows}
 }}
 """)
+
+if os.path.exists(eip):
+    s = open(eip).read()
+    b, e = "<!-- gas-table:begin -->", "<!-- gas-table:end -->"
+    if b in s and e in s:
+        md = "| Op | " + " | ".join(f"N={1 << k}" for k in range(11)) + " |\n"
+        md += "|---|" + "---|" * 11 + "\n"
+        md += "\n".join(f"| {op} | " + " | ".join(map(str, table[op])) + " |" for op in names)
+        day = datetime.date.today().isoformat()
+        cpu = next((l.split(":", 1)[1].strip() for l in open("/proc/cpuinfo") if l.startswith("model name")), "unknown CPU")
+        ref = (f"{ec_c:,.0f} ns with libsecp256k1, {ec_go:,.0f} ns with the pure Go secp256k1" if cc
+               else f"{ec_go:,.0f} ns with the pure Go secp256k1 (no AVX2 build)")
+        txt = (f"{b}\nValues of {day} (`make calibrate` on {cpu}, `precompile/vecop_gas_table.go`); "
+               f"ecrecover = 3000 gas, measured at {ref}:\n\n{md}\n{e}")
+        s = s[:s.index(b)] + txt + s[s.index(e) + len(e):]
+        open(eip, "w").write(s)
+        print("  eips/eip-nvmpy.md: gas table updated")
 PYEOF
 
 command -v gofmt >/dev/null && gofmt -w "$SCRIPT_DIR/precompile/vecop_gas_table.go"

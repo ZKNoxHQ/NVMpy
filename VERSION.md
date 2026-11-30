@@ -1,5 +1,40 @@
 # VERSION.md — changelog
 
+## [0.4.5] — 2026-11-30 — gas : chaque build contre son propre ecrecover
+
+### Modifié
+- `scripts/calibrate.sh` (ADR-011) : le noyau C/AVX2 est mesuré contre
+  ecrecover sur libsecp256k1 (build cgo), le noyau Go pur contre ecrecover sur le
+  secp256k1 Go pur de geth (build `CGO_ENABLED=0`) ;
+  gas = ceil(3000 · max(t_C / t_ecrecover_C, t_Go / t_ecrecover_Go)). Jusqu'ici
+  le build le plus lent (Go) était converti avec l'ecrecover en C. Le script
+  affiche le build qui fixe chaque entrée, écrit l'ancrage dans
+  `vecop_gas_table.go` et réécrit la table de l'EIP entre les marqueurs
+  `gas-table` ; les messages d'erreur passent sur stderr (visibles aussi depuis
+  une substitution de commande).
+- `eips/eip-nvmpy.md` : définition du gas par paire de builds, formule, marqueurs
+  autour de la table ; les chiffres de NTT et de vérifieurs restent ceux de la
+  table du 2026-11-28 en attendant la recalibration.
+
+Vérifié avec un faux `go` : les deux ecrecover, les fichiers C absents pendant
+le build sans cgo puis remis, la table conforme à la formule, le chemin sans
+AVX2, une erreur visible quand un benchmark échoue.
+
+## [0.4.4] — 2026-11-30 — chiffres de la table calibrée
+
+Documentation seule. La table de gas calibrée sur le Run v0.3.0 (i7-1370P,
+1 gas = 7,26 ns) est dans le dépôt depuis 124de0d.
+
+### Modifié
+- `eips/eip-nvmpy.md` : table de gas calibrée à la place de la table provisoire
+  v0.2.0 ; NTT Falcon-512 directe et inverse 22 318 / 22 333 gas (44 651 aller
+  et retour, 19,9× la NTT Yul pure ; 23 907 en opcode, hors spécification) ;
+  section des vérifieurs complets (Falcon-512 −16,2 %, Falcon-1024 −20,5 %,
+  ML-DSA-44 −42,7 %, ML-DSA-65 −48,1 %, ML-DSA-87 −53,5 %) et coût de SHAKE.
+- `pqverifiers/README.md` : résultats, segments, parts de SHAKE et Keccak
+  bitslicé (232 453 en precompile, 204 589 en opcode, borne basse 76 560) avec
+  la table calibrée, tels que mesurés par `run.sh` sur le ThinkPad.
+
 ## [0.4.3] — 2026-11-28 — `make calibrate` réparé
 
 ### Corrigé

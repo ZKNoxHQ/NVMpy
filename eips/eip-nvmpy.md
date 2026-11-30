@@ -22,7 +22,7 @@ created: 2026-03-12
 This EIP introduces a precompile at address `0x20` that performs elementwise modular arithmetic on vectors of `uint32` elements.
 Nine operations are defined: ADD, SUB, MUL, DOT (dot product), PERMUTE, WHERE (mask-based mux), REPEAT (element stretch), RESHAPE (2D transpose), and STACK (block interleave).
 A built-in gather mechanism controlled by a bit-index parameter maps directly to NTT butterfly layers, eliminating the need for external data permutation.
-The precompile computes a Falcon-512 forward plus inverse NTT for about 80K gas with the v0.2.0 gas table (43 calls per transform), against 891K gas in pure Yul.
+The precompile computes a Falcon-512 forward plus inverse NTT for 44,651 gas with the calibrated gas table (43 calls per transform), against 890,735 gas in pure Yul. In complete verifiers where only the polynomial arithmetic goes through the precompile, it removes 16 to 21 % of the gas of Falcon-512/1024 and 43 to 54 % of the gas of ML-DSA-44/65/87.
 
 ## Motivation
 
@@ -180,23 +180,31 @@ gas_cost = NVMPY_GAS[op][log2(N)]                      for N <= 1024
 gas_cost = NVMPY_GAS[op][10] * (N / 1024)              for N >  1024
 ```
 
-`NVMPY_GAS` is a 9 × 11 table indexed by operation and `log2(N)` for `N = 1, 2, 4, ..., 1024`. Each entry is the time of a complete execution of the precompile (input checks, decoding, gather, kernel, encoding) on its worst-case input (`inIndexBit = 0`, unreduced lanes, modulus `2^32 - 5`, STACK on its general path), on the slower of the reference implementations (pure Go and C/AVX2), converted with ecrecover = 3000 gas. Entries are non-decreasing in `N`.
+`NVMPY_GAS` is a 9 × 11 table indexed by operation and `log2(N)` for `N = 1, 2, 4, ..., 1024`. Each entry prices a complete execution of the precompile (input checks, decoding, gather, kernel, encoding) on its worst-case input (`inIndexBit = 0`, unreduced lanes, modulus `2^32 - 5`, STACK on its general path). Each reference implementation is measured against ecrecover (3000 gas) in the same build, so that both sides of the ratio have the same level of optimization: the C/AVX2 kernel against ecrecover on libsecp256k1 (cgo build), the pure Go kernel against ecrecover on the pure Go secp256k1 of the client (build without cgo). The entry is the larger of the two:
 
-Provisional values (2026-11-27, `precompile/vecop_gas_table.go`):
+```
+NVMPY_GAS[op][k] = ceil(3000 * max(t_C(op, 2^k) / t_ecrecover_C, t_Go(op, 2^k) / t_ecrecover_Go))
+```
+
+Entries are non-decreasing in `N`.
+
+<!-- gas-table:begin -->
+Values of 2026-11-28 (`make calibrate`, `precompile/vecop_gas_table.go`), anchored on ecrecover with libsecp256k1 only (21,782 ns = 3000 gas on an i7-1370P), before the per-build anchoring above; `make calibrate` rewrites this block:
 
 | Op | N=1 | N=2 | N=4 | N=8 | N=16 | N=32 | N=64 | N=128 | N=256 | N=512 | N=1024 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| ADD | 14 | 16 | 16 | 21 | 28 | 50 | 95 | 189 | 319 | 679 | 1286 |
-| SUB | 13 | 16 | 18 | 24 | 40 | 58 | 126 | 250 | 496 | 1000 | 2005 |
-| MUL | 13 | 16 | 17 | 24 | 31 | 51 | 91 | 170 | 318 | 650 | 1414 |
-| DOT | 12 | 16 | 19 | 25 | 35 | 50 | 108 | 210 | 409 | 811 | 1608 |
-| PERMUTE | 13 | 15 | 17 | 22 | 29 | 53 | 70 | 145 | 313 | 546 | 1031 |
-| WHERE | 9 | 14 | 17 | 23 | 34 | 55 | 81 | 165 | 316 | 624 | 1162 |
-| REPEAT | 13 | 16 | 16 | 21 | 24 | 41 | 78 | 173 | 319 | 600 | 1208 |
-| RESHAPE | 11 | 16 | 18 | 22 | 35 | 43 | 75 | 159 | 334 | 673 | 1045 |
-| STACK | 14 | 17 | 17 | 23 | 37 | 72 | 137 | 276 | 497 | 985 | 2150 |
+| ADD | 10 | 11 | 11 | 12 | 13 | 17 | 28 | 50 | 95 | 181 | 355 |
+| SUB | 10 | 11 | 12 | 12 | 13 | 18 | 29 | 52 | 102 | 191 | 373 |
+| MUL | 10 | 11 | 11 | 13 | 15 | 19 | 28 | 51 | 95 | 183 | 357 |
+| DOT | 11 | 12 | 13 | 15 | 17 | 21 | 34 | 62 | 118 | 231 | 455 |
+| PERMUTE | 11 | 11 | 12 | 12 | 14 | 23 | 40 | 73 | 138 | 268 | 528 |
+| WHERE | 10 | 10 | 11 | 12 | 14 | 19 | 31 | 57 | 110 | 236 | 432 |
+| REPEAT | 11 | 11 | 11 | 12 | 14 | 18 | 30 | 54 | 103 | 197 | 386 |
+| RESHAPE | 10 | 12 | 12 | 12 | 14 | 20 | 34 | 61 | 119 | 229 | 449 |
+| STACK | 11 | 12 | 12 | 13 | 16 | 26 | 44 | 81 | 157 | 306 | 606 |
+<!-- gas-table:end -->
 
-They were measured on a Xeon 2.1 GHz and brought to the i7-1370P anchor (ecrecover 64,318 ns) through kernels left unchanged by the v0.2.0 fixes; `make calibrate` regenerates them on the reference machine. The previous table (kernel-only timing, 86 gas for MUL at N=512) left out decoding, gather and encoding, which dominate the cost of a call, and priced the AVX2 kernel only.
+Earlier tables: the first one timed the AVX2 kernel alone (86 gas for MUL at N=512) and left out decoding, gather and encoding, which dominate the cost of a call; the v0.2.0 table timed the complete execution of the per-lane implementation of that version (ADD at N=512: 679); up to 2026-11-28 the slower of the two implementations was converted with the libsecp256k1 ecrecover alone, which priced the pure Go kernel against C code. Since v0.3.0 the reference implementation validates the header, then decodes, gathers, computes and encodes in one pass over the big-endian input, which divides the cost of a call by 1.7 to 5 depending on the operation, without any change to this specification.
 
 ## Rationale
 
@@ -372,13 +380,31 @@ for layer = 0..8:
 
 ### Falcon-512 NTT gas costs
 
-**CPU**: i7-1370P, calibrated gas table (AVX2, anchored to ecrecover at 3000 gas)
+**CPU**: i7-1370P, gas table of each row (anchored to ecrecover at 3000 gas), Falcon NTT of the reference repository
 
 | Implementation | Forward | Inverse | Roundtrip | vs Pure Yul |
 |---|---|---|---|---|
 | Pure Yul (reference) | 427,040 | 463,695 | 890,735 | 1.0× |
 | NVMpy precompile, previous table | 19,786 | 20,541 | 40,327 | 22.1× |
-| **NVMpy precompile, v0.2.0 table** | **39,823** | **39,846** | **79,669** | **11.2×** |
+| NVMpy precompile, v0.2.0 table | 39,823 | 39,846 | 79,669 | 11.2× |
+| **NVMpy precompile, table of 2026-11-28 (libsecp256k1 anchor)** | **22,318** | **22,333** | **44,651** | **19.9×** |
+| VECOP as an opcode (`0x4c`, not specified here, same table) | 12,000 | 11,907 | 23,907 | 37.3× |
+
+The opcode row runs the same 43 operations per transform without STATICCALL and without the 96-byte headers; it gives the cost a companion opcode EIP would have.
+
+### Complete verifiers
+
+The ZKNOX Solidity verifiers (ETHFALCON 189c486, ETHDILITHIUM d46aa70) with the NTT chain moved to the precompile, and for ML-DSA UseHint and the w1 encoding (`pqverifiers/` in the reference repository). Same keys, signatures and API as the upstream verifiers, SHAKE left on the upstream EVM Keccak-f helper; py-evm with the table of 2026-11-28 (libsecp256k1 anchor only), NIST KAT 0.
+
+| Scheme | Upstream | With VECOP | Change | VECOP calls |
+|---|---|---|---|---|
+| Falcon-512 | 646,615 | 542,062 | −16.2 % | 95 |
+| Falcon-1024 | 1,185,671 | 942,377 | −20.5 % | 109 |
+| ML-DSA-44 | 997,652 | 571,653 | −42.7 % | 149 |
+| ML-DSA-65 | 1,208,141 | 626,568 | −48.1 % | 127 |
+| ML-DSA-87 | 1,652,850 | 768,159 | −53.5 % | 139 |
+
+What remains is mostly SHAKE: the Keccak-f helper accounts for 60 to 72 % of the gas of the VECOP verifiers. Keccak-f cannot use the precompile efficiently, since the operations are arithmetic: a bitsliced permutation (one state bit per lane, XOR as ADD and AND as MUL modulo 2^32) costs 232,453 gas against 44,007 for the EVM helper, and at least 76,560 gas from the table alone.
 
 ## Security Considerations
 
